@@ -133,6 +133,9 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
   bool _showLayerPanel = false;
   bool _showTerresPrivees = false;
   bool _cadastreLoading = false;
+  bool _showTWI = false;
+  double _twiOpacity = 0.6;
+  bool _showHydroLidar = false;
 
   List<_PdfLayerData> _pdfLayers = [];
 
@@ -3697,6 +3700,31 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
             maxNativeZoom: mbtilesMaxZoom,
           ),
         ),
+        if (_showTWI)
+          Opacity(
+            opacity: _twiOpacity,
+            child: TileLayer(
+              wmsOptions: WMSTileLayerOptions(
+                baseUrl: 'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?',
+                layers: const ['lidar_twi'],
+                format: 'image/png',
+                transparent: true,
+                version: '1.3.0',
+              ),
+              userAgentPackageName: 'com.bastienbouchard.ecomap',
+            ),
+          ),
+        if (_showHydroLidar)
+          TileLayer(
+            wmsOptions: WMSTileLayerOptions(
+              baseUrl: 'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?',
+              layers: const ['hydrolidar_lits'],
+              format: 'image/png',
+              transparent: true,
+              version: '1.3.0',
+            ),
+            userAgentPackageName: 'com.bastienbouchard.ecomap',
+          ),
         for (final pdfLayer in _pdfLayers)
           if (pdfLayer.visible)
             OverlayImageLayer(
@@ -5363,6 +5391,23 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
                   final enabling = !_showTerresPrivees;
                   setState(() { _showTerresPrivees = !_showTerresPrivees; _showLayerPanel = false; });
                   if (enabling) _fetchCadastre();
+                }),
+            _overlayRow(
+              icon: Icons.water_drop_rounded,
+              label: 'Souilles (LiDAR)',
+              active: _showTWI,
+              color: const Color(0xFF29B6F6),
+              opacity: _twiOpacity,
+              onToggle: () {
+                if (!_showTWI && !_requirePremium()) return;
+                setState(() { _showTWI = !_showTWI; _showLayerPanel = false; });
+              },
+              onSlider: (v) => setState(() => _twiOpacity = v),
+            ),
+            _layerToggle('Lits d\'écoulement (LiDAR)', Icons.water_rounded,
+                _showHydroLidar, () {
+                  if (!_showHydroLidar && !_requirePremium()) return;
+                  setState(() { _showHydroLidar = !_showHydroLidar; _showLayerPanel = false; });
                 }),
             _layerToggle(
               'Chemins forestiers', Icons.route_rounded,
