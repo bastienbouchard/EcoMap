@@ -367,6 +367,35 @@ def stripe_webhook(req: https_fn.Request) -> https_fn.Response:
     return https_fn.Response(f'OK email={email_result}', status=200)
 
 
+def _download_and_clip_no_bbox(lien_gpkg, bbox_4326):
+    """Comme _download_and_clip mais lit le GPKG complet avant de filtrer —
+    évite le problème de bbox dans une projection inconnue."""
+    import geopandas as gpd
+    with tempfile.TemporaryDirectory() as tmp:
+        zip_path = os.path.join(tmp, "feuillet.zip")
+        resp = requests.get(lien_gpkg, stream=True, verify=False, timeout=300)
+        resp.raise_for_status()
+        with open(zip_path, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                f.write(chunk)
+        with zipfile.ZipFile(zip_path, "r") as z:
+            z.extractall(tmp)
+        gpkg_file = next(
+            os.path.join(tmp, f) for f in os.listdir(tmp) if f.endswith(".gpkg")
+        )
+        cols = ["type_couv", "gr_ess", "cl_drai", "type_eco", "geometry"]
+        gdf = gpd.read_file(gpkg_file, layer=1)
+        gdf = gdf[[c for c in cols if c in gdf.columns]].copy()
+        if 'type_couv' in gdf.columns:
+            gdf = gdf[gdf["type_couv"].notna()]
+        gdf = gdf.to_crs("EPSG:4326")
+        # Filtre spatial APRÈS conversion CRS
+        gdf = gdf[gdf.intersects(bbox_4326)]
+        gdf["geometry"] = gdf["geometry"].simplify(0.0002, preserve_topology=True)
+        gdf = gdf[~gdf["geometry"].is_empty]
+        return gdf
+
+
 @https_fn.on_request(
     timeout_sec=540,
     memory=MemoryOption.GB_4,
@@ -460,7 +489,7 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
             lats = [p['lat'] for p in pts]
             bbox = box(min(lons) - 0.01, min(lats) - 0.01,
                        max(lons) + 0.01, max(lats) + 0.01)
-            gdf = _download_and_clip(lien, bbox)
+            gdf = _download_and_clip_no_bbox(lien, bbox)
             if gdf.empty:
                 empty_gdfs += 1
                 skipped += len(pts)
