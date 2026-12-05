@@ -737,6 +737,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     if (_rawRoadSegs.isNotEmpty) {
       setState(() => _showRoads = true);
       _rebuildRoadPolylines();
+      _fetchOsmRoads(); // rafraîchir les routes OSM sur le viewport actuel
       return;
     }
     setState(() { _roadsLoading = true; _showLayerPanel = false; });
@@ -764,6 +765,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         _roadsLoading = false;
       });
       _rebuildRoadPolylines();
+      _fetchOsmRoads();
     } catch (e) {
       if (mounted) {
         setState(() => _roadsLoading = false);
@@ -772,15 +774,62 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     }
   }
 
+  Future<void> _fetchOsmRoads() async {
+    if (!_showRoads || !mounted) return;
+    try {
+      final b = _mapController.camera.visibleBounds;
+      // Élargir légèrement le bbox pour couvrir un peu au-delà du viewport
+      final s = b.south - 0.05; final n = b.north + 0.05;
+      final w = b.west - 0.05;  final e = b.east + 0.05;
+      final query =
+          '[out:json][timeout:30];'
+          '(way["highway"~"^(secondary|tertiary|secondary_link|tertiary_link|residential|unclassified)\$"]'
+          '($s,$w,$n,$e););out geom;';
+      final resp = await http
+          .post(Uri.parse('https://overpass-api.de/api/interpreter'), body: query)
+          .timeout(const Duration(seconds: 30));
+      if (resp.statusCode != 200 || !mounted) return;
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final elements = data['elements'] as List;
+      final newSegs = <_RoadSeg>[];
+      for (final el in elements) {
+        if (el['type'] != 'way') continue;
+        final tag = (el['tags']?['highway'] as String?) ?? '';
+        final cl = (tag == 'secondary' || tag == 'secondary_link') ? 'S2' : 'S3';
+        final geom = el['geometry'] as List?;
+        if (geom == null || geom.length < 2) continue;
+        double minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+        final pts = <LatLng>[];
+        for (final node in geom) {
+          final lat = (node['lat'] as num).toDouble();
+          final lon = (node['lon'] as num).toDouble();
+          if (lat < minLat) minLat = lat; if (lat > maxLat) maxLat = lat;
+          if (lon < minLon) minLon = lon; if (lon > maxLon) maxLon = lon;
+          pts.add(LatLng(lat, lon));
+        }
+        newSegs.add(_RoadSeg(cl: cl, points: pts,
+            minLat: minLat, maxLat: maxLat, minLon: minLon, maxLon: maxLon));
+      }
+      if (!mounted || newSegs.isEmpty) return;
+      // Ajouter uniquement les nouvelles routes (éviter les doublons sur re-fetch)
+      _rawRoadSegs.removeWhere((s) => s.cl == 'S2' || s.cl == 'S3');
+      _rawRoadSegs.addAll(newSegs);
+      _rebuildRoadPolylines();
+    } catch (_) {}
+  }
+
   static const _clColors = {
     '02': Color(0xFFFF3B30),
     '03': Color(0xFFFF9500),
     '04': Color(0xFFFFD60A),
     '05': Color(0xFFFFFFFF),
     'HI': Color(0xFF8E8E93),
+    'S2': Color(0xFFCE93D8), // secondaire OSM
+    'S3': Color(0xFF90A4AE), // tertiaire/résidentiel OSM
   };
   static const _clWidths = {
     '02': 3.5, '03': 2.5, '04': 1.8, '05': 1.2, 'HI': 1.0,
+    'S2': 2.0, 'S3': 1.4,
   };
 
   void _rebuildRoadPolylines() {
@@ -3736,7 +3785,10 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
           }
           if (_showRoads && _rawRoadSegs.isNotEmpty) {
             _roadsDebounce?.cancel();
-            _roadsDebounce = Timer(const Duration(milliseconds: 400), _rebuildRoadPolylines);
+            _roadsDebounce = Timer(const Duration(milliseconds: 400), () {
+              _rebuildRoadPolylines();
+              _fetchOsmRoads();
+            });
           }
           if (_showTerresPrivees) {
             if (newZoom < 13.0 && _cadastreRings.isNotEmpty) {
@@ -5624,9 +5676,11 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
                   setState(() { _showTerresPrivees = !_showTerresPrivees; _showLayerPanel = false; });
                   if (enabling) _fetchCadastre();
                 }),
+            const Divider(color: Colors.white12, height: 1),
+            _panelHeader('LiDAR'),
             _overlayRow(
               icon: Icons.water_drop_rounded,
-              label: 'Souilles (LiDAR)',
+              label: 'Indice d\'humidité (LiDAR)',
               active: _showTWI,
               color: const Color(0xFF29B6F6),
               opacity: _twiOpacity,
