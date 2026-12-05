@@ -367,10 +367,12 @@ def stripe_webhook(req: https_fn.Request) -> https_fn.Response:
     return https_fn.Response(f'OK email={email_result}', status=200)
 
 
-def _download_and_clip_no_bbox(lien_gpkg, bbox_4326):
-    """Comme _download_and_clip mais lit le GPKG complet avant de filtrer —
-    évite le problème de bbox dans une projection inconnue."""
+def _download_and_clip_smart(lien_gpkg, bbox_4326):
+    """Télécharge le GPKG, détecte sa projection native, convertit le bbox
+    dans cette projection avant de lire — évite de charger tout le fichier."""
     import geopandas as gpd
+    import pyproj
+    from shapely.ops import transform as shp_transform
     with tempfile.TemporaryDirectory() as tmp:
         zip_path = os.path.join(tmp, "feuillet.zip")
         resp = requests.get(lien_gpkg, stream=True, verify=False, timeout=300)
@@ -383,14 +385,23 @@ def _download_and_clip_no_bbox(lien_gpkg, bbox_4326):
         gpkg_file = next(
             os.path.join(tmp, f) for f in os.listdir(tmp) if f.endswith(".gpkg")
         )
+        # Lire juste 1 ligne pour connaître la projection native
+        sample = gpd.read_file(gpkg_file, layer=1, rows=1)
+        native_crs = sample.crs
+        # Convertir le bbox EPSG:4326 → CRS natif
+        if native_crs and not native_crs.equals("EPSG:4326"):
+            project = pyproj.Transformer.from_crs(
+                "EPSG:4326", native_crs, always_xy=True
+            ).transform
+            bbox_native = shp_transform(project, bbox_4326)
+        else:
+            bbox_native = bbox_4326
         cols = ["type_couv", "gr_ess", "cl_drai", "type_eco", "geometry"]
-        gdf = gpd.read_file(gpkg_file, layer=1)
+        gdf = gpd.read_file(gpkg_file, layer=1, bbox=bbox_native.bounds)
         gdf = gdf[[c for c in cols if c in gdf.columns]].copy()
         if 'type_couv' in gdf.columns:
             gdf = gdf[gdf["type_couv"].notna()]
         gdf = gdf.to_crs("EPSG:4326")
-        # Filtre spatial APRÈS conversion CRS
-        gdf = gdf[gdf.intersects(bbox_4326)]
         gdf["geometry"] = gdf["geometry"].simplify(0.0002, preserve_topology=True)
         gdf = gdf[~gdf["geometry"].is_empty]
         return gdf
@@ -489,7 +500,7 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
             lats = [p['lat'] for p in pts]
             bbox = box(min(lons) - 0.01, min(lats) - 0.01,
                        max(lons) + 0.01, max(lats) + 0.01)
-            gdf = _download_and_clip_no_bbox(lien, bbox)
+            gdf = _download_and_clip_smart(lien, bbox)
             if gdf.empty:
                 empty_gdfs += 1
                 skipped += len(pts)
