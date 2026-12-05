@@ -463,8 +463,15 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
             print(f'  [{total}] uid={uid} drain={drain} ess={ess} eco={eco}')
 
     if updates_batch:
-        increments = {k: admin_firestore.firestore.Increment(v) for k, v in updates_batch.items()}
-        db.collection('config').doc('souille_signature').set(increments, merge=True)
+        # Reconstruct nested structure from dot-notation keys
+        final: dict = {}
+        for k, v in updates_batch.items():
+            parts = k.split('.')
+            if len(parts) == 1:
+                final[k] = v
+            else:
+                final.setdefault(parts[0], {})[parts[1]] = v
+        db.collection('config').doc('souille_signature').set(final, merge=True)
 
     return https_fn.Response(
         json.dumps({'migrated': total, 'skipped': skipped}),
