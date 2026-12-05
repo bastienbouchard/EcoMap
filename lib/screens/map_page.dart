@@ -194,6 +194,8 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
   // ── Carte écoforestière ──
   double _ecoOpacity = 0.7;
   bool _showPolygonLabels = true;
+  int _maptilerErrors = 0;
+  bool _useFallbackBasemap = false;
 
   // ── Chemins forestiers ──
   bool _showRoads = false;
@@ -779,8 +781,8 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     try {
       final b = _mapController.camera.visibleBounds;
       // Élargir légèrement le bbox pour couvrir un peu au-delà du viewport
-      final s = b.south - 0.05; final n = b.north + 0.05;
-      final w = b.west - 0.05;  final e = b.east + 0.05;
+      final s = b.south - 0.15; final n = b.north + 0.15;
+      final w = b.west - 0.15;  final e = b.east + 0.15;
       final query =
           '[out:json][timeout:30];'
           '(way["highway"~"^(secondary|tertiary|secondary_link|tertiary_link|residential|unclassified)\$"]'
@@ -811,9 +813,19 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
             minLat: minLat, maxLat: maxLat, minLon: minLon, maxLon: maxLon));
       }
       if (!mounted || newSegs.isEmpty) return;
-      // Ajouter uniquement les nouvelles routes (éviter les doublons sur re-fetch)
-      _rawRoadSegs.removeWhere((s) => s.cl == 'S2' || s.cl == 'S3');
-      _rawRoadSegs.addAll(newSegs);
+      // Accumuler (ne pas supprimer les anciens) pour garder les routes visibles en scrollant
+      // Dédupliquer par premier point pour éviter les doublons stricts
+      final existingKeys = _rawRoadSegs
+          .where((s) => s.cl == 'S2' || s.cl == 'S3')
+          .map((s) => s.points.isNotEmpty ? '${s.points.first.latitude.toStringAsFixed(5)},${s.points.first.longitude.toStringAsFixed(5)}' : '')
+          .toSet();
+      final deduplicated = newSegs.where((s) {
+        if (s.points.isEmpty) return false;
+        final key = '${s.points.first.latitude.toStringAsFixed(5)},${s.points.first.longitude.toStringAsFixed(5)}';
+        return !existingKeys.contains(key);
+      }).toList();
+      if (deduplicated.isEmpty) return;
+      _rawRoadSegs.addAll(deduplicated);
       _rebuildRoadPolylines();
     } catch (_) {}
   }
@@ -3812,7 +3824,9 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
                           : _satSource == 'topo'
                               ? 'https://tile.opentopomap.org/{z}/{x}/{y}.png'
                               : 'https://api.mapbox.com/styles/v1/mapbox/satellite-v9/tiles/{z}/{x}/{y}?access_token=$_mapboxToken')
-              : 'https://api.maptiler.com/maps/outdoor-v2/{z}/{x}/{y}.png?key=27CQVM2Qas5V4XhJcSji',
+              : (_useFallbackBasemap
+                  ? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+                  : 'https://api.maptiler.com/maps/outdoor-v2/{z}/{x}/{y}.png?key=27CQVM2Qas5V4XhJcSji'),
           userAgentPackageName: 'com.bastienbouchard.ecomap',
           maxNativeZoom: _isOnline ? 19 : 17,
           maxZoom: 22,
@@ -3820,18 +3834,29 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
           panBuffer: 1,
           tileProvider: _satelliteTileProvider,
           tileBuilder: (context, child, tile) {
-            if (tile.loadError && _satSource == 'mern') {
-              _mernTileErrors++;
-              if (_mernTileErrors >= 4) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted && _satSource == 'mern') {
-                    setState(() { _satSource = 'esri'; _mernTileErrors = 0; });
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                      content: Text('MRNF QC indisponible — basculé vers ESRI'),
-                      duration: Duration(seconds: 3),
-                    ));
-                  }
-                });
+            if (tile.loadError) {
+              if (_satSource == 'mern') {
+                _mernTileErrors++;
+                if (_mernTileErrors >= 4) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && _satSource == 'mern') {
+                      setState(() { _satSource = 'esri'; _mernTileErrors = 0; });
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                        content: Text('MRNF QC indisponible — basculé vers ESRI'),
+                        duration: Duration(seconds: 3),
+                      ));
+                    }
+                  });
+                }
+              } else if (!_satellite && !_useFallbackBasemap) {
+                _maptilerErrors++;
+                if (_maptilerErrors >= 6) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && !_useFallbackBasemap) {
+                      setState(() { _useFallbackBasemap = true; _maptilerErrors = 0; });
+                    }
+                  });
+                }
               }
             }
             return child;
