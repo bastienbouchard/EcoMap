@@ -240,7 +240,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
 
   bool _showSouilles = false;
   bool _loadingSouilles = false;
-  List<LatLng> _souilleSpots = [];
+  List<Map<String, dynamic>> _souilleSpots = [];
 
   // ── Tracé GPS ──
   bool _recording = false;
@@ -1531,6 +1531,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       final byteData = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
       img.dispose();
       if (byteData == null) throw Exception('Image decode failed');
+      final ecoFeatures = (geoJson['features'] as List?) ?? [];
       final spots = await compute(_analyzeTWIPixels, {
         'bytes': byteData.buffer.asUint8List(),
         'width': imgW,
@@ -1539,6 +1540,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         'maxLat': b.north,
         'minLon': b.west,
         'maxLon': b.east,
+        'ecoFeatures': ecoFeatures,
       });
       if (!mounted) return;
       if (spots.isEmpty) {
@@ -1547,7 +1549,11 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         return;
       }
       setState(() {
-        _souilleSpots = spots.map((s) => LatLng(s[0], s[1])).toList();
+        _souilleSpots = spots.map((s) => {
+          'lat': s[0],
+          'lon': s[1],
+          'score': (s[2] * 100).round().clamp(0, 100),
+        }).toList();
         _showSouilles = true;
         _loadingSouilles = false;
       });
@@ -5051,21 +5057,30 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
   }
 
   MarkerLayer _buildSouilleMarkers() {
+    final maxScore = _souilleSpots.fold<int>(1, (m, s) => max(m, s['score'] as int? ?? 0));
     return MarkerLayer(
       markers: _souilleSpots.asMap().entries.map((e) {
         final idx = e.key;
-        final pos = e.value;
+        final s = e.value;
+        final pos = LatLng(s['lat'] as double, s['lon'] as double);
+        final score = s['score'] as int? ?? 0;
+        final fill = (score / 100.0).clamp(0.0, 1.0);
+        final dropColor = score >= 80
+            ? const Color(0xFF0097A7)
+            : score >= 60
+                ? const Color(0xFF29B6F6)
+                : const Color(0xFF90CAF9);
         return Marker(
           point: pos,
-          width: 44, height: 54,
+          width: 52, height: 62,
           child: GestureDetector(
             onTap: () => showDialog(
               context: context,
               builder: (_) => StatefulBuilder(builder: (ctx, setDlgState) => AlertDialog(
                 backgroundColor: const Color(0xFF2D2D2D),
                 title: Row(children: [
-                  const Expanded(child: Text('Zone de souille',
-                      style: TextStyle(color: Colors.white, fontSize: 15))),
+                  Expanded(child: Text('Souille potentielle — $score%',
+                      style: const TextStyle(color: Colors.white, fontSize: 15))),
                   IconButton(
                     icon: const Icon(Icons.close, color: Color(0xFF29B6F6), size: 20),
                     onPressed: () => Navigator.pop(ctx),
@@ -5076,7 +5091,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
                 content: Column(mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Dépression humide détectée par analyse LiDAR TWI (Topographic Wetness Index). Terrain propice aux souilles d\'orignal.',
+                    const Text('Dépression humide identifiée par analyse combinée LiDAR TWI + données écoforestières (drainage, couvert).',
                         style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4)),
                     const SizedBox(height: 12),
                     _coordsWidget(pos),
@@ -5123,20 +5138,53 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Container(
-                  width: 22, height: 22,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF29B6F6),
-                    shape: BoxShape.circle,
-                    boxShadow: [BoxShadow(color: const Color(0xFF29B6F6).withOpacity(0.5), blurRadius: 6, spreadRadius: 1)],
-                  ),
-                  child: Center(
-                    child: Text('${idx + 1}',
-                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(2),
+                  child: SizedBox(
+                    width: 48, height: 5,
+                    child: Stack(children: [
+                      Container(color: const Color(0xFF0D2F3F)),
+                      FractionallySizedBox(
+                        widthFactor: fill,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(colors: [dropColor.withOpacity(0.7), dropColor]),
+                          ),
+                        ),
+                      ),
+                    ]),
                   ),
                 ),
-                Container(width: 2, height: 10, color: const Color(0xFF29B6F6)),
-                const Icon(Icons.water_drop_rounded, color: Color(0xFF29B6F6), size: 10),
+                const SizedBox(height: 3),
+                Container(
+                  width: 52, height: 52,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1A1A1A),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: _isPinned(pos) ? const Color(0xFFFFD700) : dropColor,
+                      width: _isPinned(pos) ? 3.5 : 3,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                          color: (_isPinned(pos) ? const Color(0xFFFFD700) : dropColor).withOpacity(0.6),
+                          blurRadius: 10,
+                          spreadRadius: 2),
+                    ],
+                  ),
+                  child: Center(
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.water_drop_rounded, color: dropColor.withOpacity(0.3), size: 20),
+                      Text('$score%',
+                        style: TextStyle(
+                          color: dropColor,
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          height: 1.0,
+                        )),
+                    ]),
+                  ),
+                ),
               ],
             ),
           ),
@@ -6708,6 +6756,55 @@ class _RoadSeg {
   });
 }
 
+bool _pointInRing(double lat, double lon, List coords) {
+  int count = 0;
+  final n = coords.length;
+  for (int i = 0, j = n - 1; i < n; j = i++) {
+    final xi = (coords[i][0] as num).toDouble();
+    final yi = (coords[i][1] as num).toDouble();
+    final xj = (coords[j][0] as num).toDouble();
+    final yj = (coords[j][1] as num).toDouble();
+    if ((yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) {
+      count++;
+    }
+  }
+  return count % 2 != 0;
+}
+
+Map<String, dynamic>? _ecoPropsAt(double lat, double lon, List features) {
+  for (final f in features) {
+    final geom = f['geometry'];
+    if (geom == null) continue;
+    final type = geom['type'] as String? ?? '';
+    final coords = geom['coordinates'];
+    if (coords == null) continue;
+    if (type == 'Polygon') {
+      if (_pointInRing(lat, lon, coords[0] as List)) return f['properties'] as Map<String, dynamic>?;
+    } else if (type == 'MultiPolygon') {
+      for (final poly in coords as List) {
+        if (_pointInRing(lat, lon, (poly as List)[0] as List)) return f['properties'] as Map<String, dynamic>?;
+      }
+    }
+  }
+  return null;
+}
+
+double _ecoScore(Map<String, dynamic>? props) {
+  if (props == null) return 0.0;
+  double score = 0.0;
+  final drainRaw = props['cl_drai'];
+  final drain = drainRaw is int ? drainRaw : int.tryParse(drainRaw?.toString() ?? '') ?? -1;
+  if (drain >= 60) score += 0.50;       // organique / tourbière
+  else if (drain >= 50) score += 0.40;  // très mal drainé
+  else if (drain >= 40) score += 0.30;  // mal drainé
+  else if (drain >= 30) score += 0.15;  // imparfaitement drainé
+  final typeEco = (props['type_eco'] as String? ?? '').toLowerCase();
+  if (typeEco.startsWith('ms') || typeEco.startsWith('me')) score += 0.10; // marécage / milieu humide
+  final grEss = (props['gr_ess'] as String? ?? '').toUpperCase();
+  if (grEss == 'RE' || grEss == 'BJ' || grEss == 'RX') score += 0.05; // épinette/mélèze = espèces de zones humides
+  return score.clamp(0.0, 1.0);
+}
+
 List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
   final bytes = args['bytes'] as Uint8List;
   final w = args['width'] as int;
@@ -6716,6 +6813,7 @@ List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
   final maxLat = args['maxLat'] as double;
   final minLon = args['minLon'] as double;
   final maxLon = args['maxLon'] as double;
+  final ecoFeatures = args['ecoFeatures'] as List? ?? [];
 
   final scored = <(int, int, int)>[];
   for (int y = 0; y < h; y++) {
@@ -6736,7 +6834,7 @@ List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
   scored.sort((a, b) => b.$3.compareTo(a.$3));
 
   final minDist = w ~/ 5;
-  final result = <(int, int)>[];
+  final result = <(int, int, int)>[];
   for (final p in scored) {
     final tooClose = result.any((r) {
       final dx = p.$1 - r.$1;
@@ -6744,14 +6842,21 @@ List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
       return dx * dx + dy * dy < minDist * minDist;
     });
     if (!tooClose) {
-      result.add((p.$1, p.$2));
+      result.add(p);
       if (result.length >= 5) break;
     }
   }
 
+  // Score max TWI pour normalisation
+  final maxTwi = result.fold<int>(1, (m, p) => p.$3 > m ? p.$3 : m);
+
   return result.map((r) {
     final lat = maxLat - (r.$2 / h) * (maxLat - minLat);
     final lon = minLon + (r.$1 / w) * (maxLon - minLon);
-    return [lat, lon];
+    final twiNorm = (r.$3 / maxTwi).clamp(0.0, 1.0);
+    final eco = _ecoScore(ecoFeatures.isNotEmpty ? _ecoPropsAt(lat, lon, ecoFeatures) : null);
+    // Combinaison : 65% LiDAR TWI + 35% écoforestier
+    final combined = (twiNorm * 0.65 + eco * 0.35).clamp(0.0, 1.0);
+    return [lat, lon, combined];
   }).toList();
 }
