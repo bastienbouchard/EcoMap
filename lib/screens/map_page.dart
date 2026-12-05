@@ -1583,8 +1583,8 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
 
   Map<String, dynamic> _souilleSignature(List ecoFeatures, {Map<String, dynamic> globalSig = const {}}) {
     final confirmed = [
-      ..._observations.where((o) => (o['name'] as String?) == 'Souille'),
-      ..._obsGroupe.where((o) => (o['name'] as String?) == 'Souille'),
+      ..._observations.where((o) => (o['note'] as String? ?? '').contains('Souille')),
+      ..._obsGroupe.where((o) => (o['note'] as String? ?? '').contains('Souille')),
     ];
     if (confirmed.isEmpty && ecoFeatures.isEmpty && globalSig.isEmpty) return {'count': 0};
     final drains = <int>[], esss = <String>[], ecos = <String>[];
@@ -2410,7 +2410,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       });
       if (mounted) setState(() { obs['id'] = ref.id; obs.remove('pending'); });
       await _persistObsCache(uid);
-      if (obs['name'] == 'Souille') _contribuerSignatureGlobale(pos);
+      if ((obs['note'] as String? ?? '').contains('Souille')) _contribuerSignatureGlobale(pos);
     } catch (_) {
       // Hors ligne — marque comme pending pour sync ultérieure
       if (mounted) setState(() => obs['pending'] = true);
