@@ -368,11 +368,9 @@ def stripe_webhook(req: https_fn.Request) -> https_fn.Response:
 
 
 def _download_and_clip_smart(lien_gpkg, bbox_4326):
-    """Télécharge le GPKG, détecte sa projection native, convertit le bbox
-    dans cette projection avant de lire — évite de charger tout le fichier."""
+    """Télécharge le GPKG, convertit le bbox vers la CRS native via geopandas."""
     import geopandas as gpd
-    import pyproj
-    from shapely.ops import transform as shp_transform
+    from shapely.geometry import box as shp_box
     with tempfile.TemporaryDirectory() as tmp:
         zip_path = os.path.join(tmp, "feuillet.zip")
         resp = requests.get(lien_gpkg, stream=True, verify=False, timeout=300)
@@ -385,15 +383,13 @@ def _download_and_clip_smart(lien_gpkg, bbox_4326):
         gpkg_file = next(
             os.path.join(tmp, f) for f in os.listdir(tmp) if f.endswith(".gpkg")
         )
-        # Lire juste 1 ligne pour connaître la projection native
+        # Lire 1 ligne pour connaître la CRS native
         sample = gpd.read_file(gpkg_file, layer=1, rows=1)
         native_crs = sample.crs
-        # Convertir le bbox EPSG:4326 → CRS natif
-        if native_crs and not native_crs.equals("EPSG:4326"):
-            project = pyproj.Transformer.from_crs(
-                "EPSG:4326", native_crs, always_xy=True
-            ).transform
-            bbox_native = shp_transform(project, bbox_4326)
+        # Convertir le bbox EPSG:4326 → CRS native via geopandas
+        bbox_gdf = gpd.GeoDataFrame(geometry=[bbox_4326], crs='EPSG:4326')
+        if native_crs:
+            bbox_native = bbox_gdf.to_crs(native_crs).geometry.iloc[0]
         else:
             bbox_native = bbox_4326
         cols = ["type_couv", "gr_ess", "cl_drai", "type_eco", "geometry"]
