@@ -280,7 +280,10 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
   List<List<double>> _salineInfraCache = [];
   Timer? _pinchDebounce;
   Timer? _salineDebounce;
+  Timer? _souilleDebounce;
   Timer? _zoomDebounce;
+  Map<String, dynamic> _cachedGlobalSig = {};
+  Map<String, dynamic> _cachedSouilleSignature = {};
   Timer? _gestureEndTimer;
   bool _isGesturing = false;
   final _satelliteTileProvider = SatelliteTileProvider();
@@ -380,6 +383,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     _hotspotDebounce?.cancel();
     _pinchDebounce?.cancel();
     _salineDebounce?.cancel();
+    _souilleDebounce?.cancel();
     _zoomDebounce?.cancel();
     _gestureEndTimer?.cancel();
     _compassSub?.cancel();
@@ -1734,15 +1738,15 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       }
 
       final ecoFeatures = (geoJson['features'] as List?) ?? [];
-      Map<String, dynamic> globalSig = {};
       try {
         final gDoc = await FirebaseFirestore.instance
             .collection('config').doc('souille_signature').get();
-        if (gDoc.exists) globalSig = gDoc.data() ?? {};
+        if (gDoc.exists) _cachedGlobalSig = gDoc.data() ?? {};
       } catch (_) {}
       // Migration one-shot des anciennes souilles (arrière-plan, première fois seulement)
       if (ecoFeatures.isNotEmpty) _migrateAnciennesSouilles(ecoFeatures);
-      final signature = _souilleSignature(ecoFeatures, globalSig: globalSig);
+      _cachedSouilleSignature = _souilleSignature(ecoFeatures, globalSig: _cachedGlobalSig);
+      final signature = _cachedSouilleSignature;
       final zoom = _mapController.camera.zoom;
       final maxResults = zoom >= 15 ? 15 : zoom >= 13 ? 10 : zoom >= 11 ? 7 : 5;
       final minDistFactor = zoom >= 14 ? 10 : zoom >= 12 ? 7 : 5;
@@ -1781,6 +1785,65 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         setState(() => _loadingSouilles = false);
       }
     }
+  }
+
+  Future<void> _refreshSouilles() async {
+    if (!_showSouilles) return;
+    try {
+      final b = _mapController.camera.visibleBounds;
+      final bbox = '${b.south},${b.west},${b.north},${b.east}';
+      const base = 'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?'
+          'SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap'
+          '&WIDTH=512&HEIGHT=512&CRS=EPSG:4326&FORMAT=image/png';
+      final resps = await Future.wait([
+        http.get(Uri.parse('$base&LAYERS=lidar_twi&BBOX=$bbox&TRANSPARENT=false'))
+            .timeout(const Duration(seconds: 20)),
+        http.get(Uri.parse('$base&LAYERS=hydrolidar_lits&BBOX=$bbox&TRANSPARENT=true'))
+            .timeout(const Duration(seconds: 20)),
+      ]);
+      final twiResp = resps[0];
+      final hydroResp = resps[1];
+      if (twiResp.statusCode != 200) return;
+      if (!(twiResp.headers['content-type'] ?? '').contains('image')) return;
+      final twiCodec = await ui.instantiateImageCodec(twiResp.bodyBytes);
+      final twiFrame = await twiCodec.getNextFrame();
+      final twiImg = twiFrame.image;
+      final imgW = twiImg.width;
+      final imgH = twiImg.height;
+      final twiBytes = (await twiImg.toByteData(format: ui.ImageByteFormat.rawRgba))!
+          .buffer.asUint8List();
+      twiImg.dispose();
+      Uint8List? hydroBytes;
+      if (hydroResp.statusCode == 200 &&
+          (hydroResp.headers['content-type'] ?? '').contains('image')) {
+        final hCodec = await ui.instantiateImageCodec(hydroResp.bodyBytes);
+        final hFrame = await hCodec.getNextFrame();
+        final hImg = hFrame.image;
+        hydroBytes = (await hImg.toByteData(format: ui.ImageByteFormat.rawRgba))!
+            .buffer.asUint8List();
+        hImg.dispose();
+      }
+      final ecoFeatures = (geoJson['features'] as List?) ?? [];
+      final zoom = _mapController.camera.zoom;
+      final maxResults = zoom >= 15 ? 15 : zoom >= 13 ? 10 : zoom >= 11 ? 7 : 5;
+      final minDistFactor = zoom >= 14 ? 10 : zoom >= 12 ? 7 : 5;
+      final spots = await compute(_analyzeTWIPixels, {
+        'bytes': twiBytes,
+        'hydroBytes': hydroBytes,
+        'width': imgW, 'height': imgH,
+        'minLat': b.south, 'maxLat': b.north,
+        'minLon': b.west, 'maxLon': b.east,
+        'ecoFeatures': ecoFeatures,
+        'signature': _cachedSouilleSignature,
+        'maxResults': maxResults,
+        'minDistFactor': minDistFactor,
+      });
+      if (!mounted || !_showSouilles) return;
+      setState(() => _souilleSpots = spots.map((s) => {
+        'lat': s[0], 'lon': s[1],
+        'score': (s[2] * 100).round().clamp(0, 100),
+      }).toList());
+    } catch (_) {}
   }
 
   Future<void> _refreshPinchPoints() async {
@@ -3932,6 +3995,10 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
           if (_showSalines) {
             _salineDebounce?.cancel();
             _salineDebounce = Timer(const Duration(milliseconds: 800), _refreshSalines);
+          }
+          if (_showSouilles) {
+            _souilleDebounce?.cancel();
+            _souilleDebounce = Timer(const Duration(milliseconds: 1000), _refreshSouilles);
           }
           if (_showRoads && _rawRoadSegs.isNotEmpty) {
             _roadsDebounce?.cancel();
