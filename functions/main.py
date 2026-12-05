@@ -403,6 +403,7 @@ def _eco_attrs_at(lat: float, lon: float) -> dict | None:
     timeout_sec=540,
     memory=MemoryOption.MB_512,
     region='northamerica-northeast1',
+    secrets=["ADMIN_MIGRATE_TOKEN"],
     cors=CorsOptions(cors_origins="*", cors_methods=["POST"]),
 )
 def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
