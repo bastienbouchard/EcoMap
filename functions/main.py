@@ -443,22 +443,25 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
     updates_batch: dict = {}
     total = 0
 
+    empty_gdfs = 0
+    no_match = 0
     for (feuillet_id, lien), pts in feuillet_points.items():
-        print(f'Traitement feuillet {feuillet_id} ({len(pts)} points)')
         try:
             lons = [p['lon'] for p in pts]
             lats = [p['lat'] for p in pts]
-            bbox = box(min(lons) - 0.01, min(lats) - 0.01,
-                       max(lons) + 0.01, max(lats) + 0.01)
+            bbox = box(min(lons) - 0.05, min(lats) - 0.05,
+                       max(lons) + 0.05, max(lats) + 0.05)
             gdf = _download_and_clip(lien, bbox)
             if gdf.empty:
+                empty_gdfs += 1
                 skipped += len(pts)
                 continue
 
             for pt in pts:
                 pt_geom = Point(pt['lon'], pt['lat'])
-                match = gdf[gdf.contains(pt_geom)]
+                match = gdf[gdf.geometry.apply(lambda g: g.contains(pt_geom))]
                 if match.empty:
+                    no_match += 1
                     skipped += 1
                     continue
                 row = match.iloc[0]
@@ -484,8 +487,11 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
                 total += 1
                 print(f'  [{total}] drain={drain} ess={ess} eco={eco}')
         except Exception as e:
-            debug.setdefault('errors', []).append(f'{feuillet_id}: {e}')
+            debug.setdefault('errors', []).append(f'{feuillet_id}: {type(e).__name__}: {e}')
             skipped += len(pts)
+
+    debug['empty_gdfs'] = empty_gdfs
+    debug['no_match_pts'] = no_match
 
     if updates_batch:
         # Reconstruct nested structure from dot-notation keys
