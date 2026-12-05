@@ -1557,6 +1557,41 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     }
   }
 
+  Map<String, dynamic> _souilleSignature(List ecoFeatures) {
+    final confirmed = [
+      ..._observations.where((o) => (o['name'] as String?) == 'Souille'),
+      ..._obsGroupe.where((o) => (o['name'] as String?) == 'Souille'),
+    ];
+    if (confirmed.isEmpty || ecoFeatures.isEmpty) return {'count': 0};
+    final drains = <int>[], esss = <String>[], ecos = <String>[];
+    for (final o in confirmed) {
+      final pos = o['pos'] as LatLng?;
+      if (pos == null) continue;
+      final p = _ecoPropsAt(pos.latitude, pos.longitude, ecoFeatures);
+      if (p == null) continue;
+      final d = p['cl_drai'];
+      final dInt = d is int ? d : int.tryParse(d?.toString() ?? '') ?? -1;
+      if (dInt >= 0) drains.add(dInt);
+      final e = (p['gr_ess'] as String? ?? '').toUpperCase();
+      if (e.isNotEmpty) esss.add(e);
+      final t = p['type_eco'] as String? ?? '';
+      if (t.length >= 2) ecos.add(t.substring(0, 2).toUpperCase());
+    }
+    String mostCommon(List<String> lst) {
+      if (lst.isEmpty) return '';
+      final counts = <String, int>{};
+      for (final v in lst) counts[v] = (counts[v] ?? 0) + 1;
+      return counts.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
+    }
+    final avgDrain = drains.isEmpty ? -1 : (drains.reduce((a, b) => a + b) / drains.length).round();
+    return {
+      'count': confirmed.length,
+      'drain': avgDrain,
+      'ess': mostCommon(esss),
+      'eco': mostCommon(ecos),
+    };
+  }
+
   Future<void> _toggleSouilles() async {
     if (!_requirePremium()) return;
     if (_showSouilles) {
@@ -1613,6 +1648,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       }
 
       final ecoFeatures = (geoJson['features'] as List?) ?? [];
+      final signature = _souilleSignature(ecoFeatures);
       final zoom = _mapController.camera.zoom;
       final maxResults = zoom >= 15 ? 15 : zoom >= 13 ? 10 : zoom >= 11 ? 7 : 5;
       final minDistFactor = zoom >= 14 ? 10 : zoom >= 12 ? 7 : 5;
@@ -1626,6 +1662,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         'minLon': b.west,
         'maxLon': b.east,
         'ecoFeatures': ecoFeatures,
+        'signature': signature,
         'maxResults': maxResults,
         'minDistFactor': minDistFactor,
       });
@@ -6894,19 +6931,30 @@ Map<String, dynamic>? _ecoPropsAt(double lat, double lon, List features) {
   return null;
 }
 
-double _ecoScore(Map<String, dynamic>? props) {
+double _ecoScore(Map<String, dynamic>? props, {Map<String, dynamic>? signature}) {
   if (props == null) return 0.0;
   double score = 0.0;
   final drainRaw = props['cl_drai'];
   final drain = drainRaw is int ? drainRaw : int.tryParse(drainRaw?.toString() ?? '') ?? -1;
-  if (drain >= 60) score += 0.50;       // organique / tourbière
-  else if (drain >= 50) score += 0.40;  // très mal drainé
-  else if (drain >= 40) score += 0.30;  // mal drainé
-  else if (drain >= 30) score += 0.15;  // imparfaitement drainé
+  if (drain >= 60) score += 0.50;
+  else if (drain >= 50) score += 0.40;
+  else if (drain >= 40) score += 0.30;
+  else if (drain >= 30) score += 0.15;
   final typeEco = (props['type_eco'] as String? ?? '').toLowerCase();
-  if (typeEco.startsWith('ms') || typeEco.startsWith('me')) score += 0.10; // marécage / milieu humide
+  if (typeEco.startsWith('ms') || typeEco.startsWith('me')) score += 0.10;
   final grEss = (props['gr_ess'] as String? ?? '').toUpperCase();
-  if (grEss == 'RE' || grEss == 'BJ' || grEss == 'RX') score += 0.05; // épinette/mélèze = espèces de zones humides
+  if (grEss == 'RE' || grEss == 'BJ' || grEss == 'RX') score += 0.05;
+
+  // Bonus si le terrain correspond à la signature des souilles confirmées par l'utilisateur
+  if (signature != null && (signature['count'] as int? ?? 0) > 0) {
+    final sigDrain = signature['drain'] as int? ?? -1;
+    final sigEss = (signature['ess'] as String? ?? '').toUpperCase();
+    final sigEco = (signature['eco'] as String? ?? '').toUpperCase();
+    if (sigDrain >= 0 && (drain - sigDrain).abs() <= 10) score += 0.20;
+    if (sigEss.isNotEmpty && grEss == sigEss) score += 0.15;
+    if (sigEco.isNotEmpty && typeEco.toUpperCase().startsWith(sigEco)) score += 0.10;
+  }
+
   return score.clamp(0.0, 1.0);
 }
 
@@ -6940,6 +6988,7 @@ List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
   final minLon = args['minLon'] as double;
   final maxLon = args['maxLon'] as double;
   final ecoFeatures = args['ecoFeatures'] as List? ?? [];
+  final signature = args['signature'] as Map<String, dynamic>?;
 
   const twiThreshold = 25;
   // Taille max de cluster : au-delà = lac/rivière
@@ -6998,10 +7047,13 @@ List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
     final lat = maxLat - (r.$2 / h) * (maxLat - minLat);
     final lon = minLon + (r.$1 / w) * (maxLon - minLon);
     final twiNorm = (r.$3 / maxTwi).clamp(0.0, 1.0);
-    final eco = _ecoScore(ecoFeatures.isNotEmpty ? _ecoPropsAt(lat, lon, ecoFeatures) : null);
+    final eco = _ecoScore(
+      ecoFeatures.isNotEmpty ? _ecoPropsAt(lat, lon, ecoFeatures) : null,
+      signature: signature,
+    );
     final combined = ecoFeatures.isNotEmpty
         ? (twiNorm * 0.65 + eco * 0.35).clamp(0.0, 1.0)
-        : twiNorm; // 100% TWI quand aucune carte éco chargée
+        : twiNorm;
     return [lat, lon, combined];
   }).toList();
 }
