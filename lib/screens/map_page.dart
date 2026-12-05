@@ -1497,6 +1497,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
   }
 
   Future<void> _toggleSouilles() async {
+    if (!_requirePremium()) return;
     if (_showSouilles) {
       setState(() { _showSouilles = false; _souilleSpots = []; });
       return;
