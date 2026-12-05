@@ -1563,6 +1563,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       setState(() { _showSouilles = false; _souilleSpots = []; });
       return;
     }
+    if (!_requireEcoMap()) return;
     setState(() => _loadingSouilles = true);
     try {
       final b = _mapController.camera.visibleBounds;
