@@ -407,11 +407,21 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
 
     # 2. Trouver les feuillets uniques couvrant ces points
     index = _load_index()
+    print(f'Index feuillets: {len(index)} feuillets, CRS={index.crs}, cols={list(index.columns)}')
+    if not index.empty:
+        sample_pt = points[0]
+        pt_test = Point(sample_pt['lon'], sample_pt['lat'])
+        print(f'Point test: lon={sample_pt["lon"]}, lat={sample_pt["lat"]}')
+        test_match = index[index.contains(pt_test)]
+        test_match2 = index[index.intersects(pt_test)]
+        print(f'  contains: {len(test_match)}, intersects: {len(test_match2)}')
+        print(f'  Index bounds: {index.total_bounds}')
+
     feuillet_points: dict = {}
     skipped = 0
     for pt in points:
         pt_geom = Point(pt['lon'], pt['lat'])
-        matches = index[index.contains(pt_geom)]
+        matches = index[index.intersects(pt_geom)]
         if matches.empty:
             skipped += 1
             continue
@@ -419,7 +429,7 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
         lien = matches.iloc[0]['Lien_GPKG']
         feuillet_points.setdefault((feuillet_id, lien), []).append(pt)
 
-    print(f'Feuillets à télécharger: {len(feuillet_points)}')
+    print(f'Feuillets à télécharger: {len(feuillet_points)}, skipped sans feuillet: {skipped}')
 
     # 3. Pour chaque feuillet, télécharger et faire point-in-polygon
     updates_batch: dict = {}
