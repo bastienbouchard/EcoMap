@@ -1,9 +1,12 @@
 import json
 import math
 import os
+import secrets
 import smtplib
+import string
 import tempfile
 import zipfile
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
 import firebase_admin
@@ -204,29 +207,265 @@ def tile_proxy(req: https_fn.Request) -> https_fn.Response:
         return https_fn.Response(str(e), status=502)
 
 
+def _generate_gift_code() -> str:
+    chars = string.ascii_uppercase + string.digits
+    part1 = ''.join(secrets.choice(chars) for _ in range(4))
+    part2 = ''.join(secrets.choice(chars) for _ in range(4))
+    return f"ORIGNAL-{part1}-{part2}"
+
+
+def _send_gift_code_email(to_email: str, code: str) -> None:
+    import sib_api_v3_sdk
+    from sib_api_v3_sdk.rest import ApiException
+
+    api_key = os.environ.get('BREVO_API_KEY', '')
+    if not api_key:
+        print('BREVO_API_KEY non configuré — courriel ignoré')
+        return
+
+    html = f"""
+    <div style="font-family:sans-serif;max-width:520px;margin:auto;padding:0;background:#0d2010;">
+
+      <!-- En-tête -->
+      <div style="padding:28px 32px 20px;text-align:center;">
+        <h2 style="color:#4CAF50;margin:0 0 4px;font-size:22px;">Merci pour ton achat !</h2>
+        <p style="color:#aaa;margin:0;font-size:14px;">Voici ta carte cadeau OrignalScan Pro</p>
+      </div>
+
+      <!-- Certificat cadeau -->
+      <div style="padding:0 24px;">
+        <img src="https://orignalscan.netlify.app/certificat-v2.png"
+             width="100%" style="display:block;border-radius:12px;max-width:472px;" alt="Certificat cadeau OrignalScan Pro">
+      </div>
+
+      <!-- Code cadeau -->
+      <div style="padding:24px 32px;">
+        <div style="background:#1a3a1a;border:2px solid #4CAF50;border-radius:12px;padding:20px;text-align:center;margin-bottom:20px;">
+          <p style="margin:0 0 8px;color:#aaa;font-size:12px;letter-spacing:1px;text-transform:uppercase;">Code cadeau</p>
+          <span style="font-size:28px;font-weight:900;letter-spacing:5px;color:#fff;font-family:monospace;">{code}</span>
+        </div>
+
+        <p style="color:#ccc;font-size:13px;margin:0 0 16px;">
+          Imprime le certificat ci-dessus et ecris le nom du destinataire dans le champ "Pour :".
+          Il entre ce code sur la page d'activation pour debloquer OrignalScan Pro a vie.
+        </p>
+
+        <a href="https://orignalscan.netlify.app/activer.html"
+           style="display:block;background:#4CAF50;color:#fff;text-align:center;padding:14px;border-radius:10px;text-decoration:none;font-weight:bold;font-size:15px;">
+          Activer OrignalScan Pro
+        </a>
+
+        <p style="color:#555;font-size:11px;margin-top:20px;text-align:center;">
+          Des questions ? developpementbb@gmail.com
+        </p>
+      </div>
+    </div>
+    """
+
+    configuration = sib_api_v3_sdk.Configuration()
+    configuration.api_key['api-key'] = api_key
+    api_instance = sib_api_v3_sdk.TransactionalEmailsApi(sib_api_v3_sdk.ApiClient(configuration))
+
+    text = (
+        f"Merci pour ton achat OrignalScan Pro !\n\n"
+        f"Ton code cadeau : {code}\n\n"
+        f"Pour activer Pro, va sur : https://orignalscan.netlify.app/activer.html\n\n"
+        f"Entre ce code ainsi que le courriel de ton compte OrignalScan pour activer Pro a vie.\n"
+    )
+    send_email = sib_api_v3_sdk.SendSmtpEmail(
+        to=[{'email': to_email}],
+        sender={'email': 'noreply@orignalscan.com', 'name': 'OrignalScan'},
+        subject='Ton code cadeau OrignalScan Pro',
+        html_content=html,
+        text_content=text,
+    )
+    response = api_instance.send_transac_email(send_email)
+    print(f'Code cadeau envoyé à {to_email} — messageId {response.message_id}')
+
+
+def _send_admin_notification(buyer_email: str, code: str) -> None:
+    import sib_api_v3_sdk
+
+    api_key = os.environ.get('BREVO_API_KEY', '')
+    if not api_key:
+        return
+
+    configuration = sib_api_v3_sdk.Configuration()
+    configuration.api_key['api-key'] = api_key
+    api_instance = sib_api_v3_sdk.TransactionalEmailsApi(sib_api_v3_sdk.ApiClient(configuration))
+
+    send_email = sib_api_v3_sdk.SendSmtpEmail(
+        to=[{'email': 'developpementbb@gmail.com'}],
+        sender={'email': 'noreply@orignalscan.com', 'name': 'OrignalScan'},
+        subject='Nouvelle carte cadeau vendue',
+        text_content=(
+            f"Nouvelle vente OrignalScan Pro\n\n"
+            f"Acheteur : {buyer_email or 'inconnu'}\n"
+            f"Code genere : {code}\n"
+        ),
+    )
+    api_instance.send_transac_email(send_email)
+    print('Notification admin envoyee')
+
+
 @https_fn.on_request(
     timeout_sec=30,
     memory=MemoryOption.MB_256,
+    region='northamerica-northeast1',
+    secrets=["STRIPE_WEBHOOK_SECRET", "BREVO_API_KEY"],
 )
 def stripe_webhook(req: https_fn.Request) -> https_fn.Response:
     if req.method != 'POST':
         return https_fn.Response('Method not allowed', status=405)
 
-    payload = req.get_data()
+    payload = req.data
     sig = req.headers.get('Stripe-Signature', '')
 
-    try:
-        event = stripe.Webhook.construct_event(payload, sig, STRIPE_WEBHOOK_SECRET)
-    except ValueError:
-        return https_fn.Response('Invalid payload', status=400)
-    except stripe.error.SignatureVerificationError:
-        return https_fn.Response('Invalid signature', status=400)
+    print(f'Webhook received: payload_len={len(payload)}, sig={sig[:30] if sig else "MISSING"}')
 
+    try:
+        event = stripe.Webhook.construct_event(payload, sig, STRIPE_WEBHOOK_SECRET, tolerance=None)
+    except Exception as e:
+        print(f'Webhook error: {type(e).__name__}: {e}')
+        return https_fn.Response(f'Error: {e}', status=400)
+
+    email_result = 'skipped'
     if event['type'] == 'checkout.session.completed':
         session = event['data']['object']
-        uid = session.get('client_reference_id')
-        if uid:
-            db = admin_firestore.client()
-            db.collection('users').document(uid).update({'premium': True})
+        customer_email = (session.get('customer_details') or {}).get('email', '')
 
-    return https_fn.Response('OK', status=200)
+        db = admin_firestore.client()
+
+        code = _generate_gift_code()
+        while db.collection('gift_codes').where('code', '==', code).limit(1).get():
+            code = _generate_gift_code()
+
+        db.collection('gift_codes').add({
+            'code': code,
+            'used': False,
+            'created_at': admin_firestore.SERVER_TIMESTAMP,
+            'used_by': None,
+            'used_at': None,
+            'stripe_session_id': session.get('id', ''),
+            'buyer_email': customer_email,
+        })
+
+        email_result = 'no_email'
+        if customer_email:
+            try:
+                _send_gift_code_email(customer_email, code)
+                email_result = 'sent'
+            except Exception as e:
+                email_result = f'error: {e}'
+        print(f'Email result: {email_result}')
+
+        try:
+            _send_admin_notification(customer_email, code)
+        except Exception as e:
+            print(f'Admin notification error: {e}')
+
+    return https_fn.Response(f'OK email={email_result}', status=200)
+
+
+_ECO_WMS = 'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi'
+
+
+def _eco_attrs_at(lat: float, lon: float) -> dict | None:
+    """GetFeatureInfo WMS pour obtenir cl_drai/gr_ess/type_eco à un point."""
+    # Petit bbox de 10m autour du point (EPSG:4326)
+    delta = 0.0001
+    bbox = f'{lon - delta},{lat - delta},{lon + delta},{lat + delta}'
+    params = {
+        'SERVICE': 'WMS', 'VERSION': '1.3.0', 'REQUEST': 'GetFeatureInfo',
+        'LAYERS': 'CARTE_ECO_MAJ_PROV',
+        'QUERY_LAYERS': 'CARTE_ECO_MAJ_PROV',
+        'CRS': 'EPSG:4326',
+        'BBOX': bbox,
+        'WIDTH': '11', 'HEIGHT': '11',
+        'I': '5', 'J': '5',
+        'INFO_FORMAT': 'application/json',
+        'FEATURE_COUNT': '1',
+    }
+    try:
+        resp = requests.get(_ECO_WMS, params=params, timeout=15, verify=False)
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        features = data.get('features', [])
+        if not features:
+            return None
+        return features[0].get('properties', {})
+    except Exception:
+        return None
+
+
+@https_fn.on_request(
+    timeout_sec=540,
+    memory=MemoryOption.MB_512,
+    region='northamerica-northeast1',
+    cors=CorsOptions(cors_origins="*", cors_methods=["POST"]),
+)
+def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
+    """Migration one-shot : agrège les attributs éco de toutes les souilles
+    existantes dans config/souille_signature. Protégé par token admin."""
+    admin_token = os.environ.get('ADMIN_MIGRATE_TOKEN', '')
+    if not admin_token or req.headers.get('X-Admin-Token', '') != admin_token:
+        return https_fn.Response('Unauthorized', status=401)
+
+    db = admin_firestore.client()
+    users = db.collection('users').stream()
+
+    total = 0
+    skipped = 0
+    updates_batch: dict = {}
+
+    for user_doc in users:
+        uid = user_doc.id
+        obs_col = db.collection('users').doc(uid).collection('observations')
+        souilles = obs_col.where('name', '==', 'Souille').stream()
+
+        for s in souilles:
+            d = s.to_dict()
+            lat = d.get('lat')
+            lon = d.get('lon')
+            if lat is None or lon is None:
+                skipped += 1
+                continue
+
+            props = _eco_attrs_at(float(lat), float(lon))
+            if not props:
+                skipped += 1
+                continue
+
+            drain_raw = props.get('cl_drai')
+            try:
+                drain = int(drain_raw) if drain_raw is not None else -1
+            except (ValueError, TypeError):
+                drain = -1
+
+            ess = str(props.get('gr_ess') or '').upper()
+            type_eco = str(props.get('type_eco') or '')
+            eco = type_eco[:2].upper() if len(type_eco) >= 2 else ''
+
+            updates_batch['total'] = updates_batch.get('total', 0) + 1
+            if drain >= 0:
+                updates_batch['drain_sum'] = updates_batch.get('drain_sum', 0) + drain
+                updates_batch['drain_count'] = updates_batch.get('drain_count', 0) + 1
+            if ess:
+                key = f'ess_counts.{ess}'
+                updates_batch[key] = updates_batch.get(key, 0) + 1
+            if eco:
+                key = f'eco_counts.{eco}'
+                updates_batch[key] = updates_batch.get(key, 0) + 1
+
+            total += 1
+            print(f'  [{total}] uid={uid} drain={drain} ess={ess} eco={eco}')
+
+    if updates_batch:
+        increments = {k: admin_firestore.firestore.Increment(v) for k, v in updates_batch.items()}
+        db.collection('config').doc('souille_signature').set(increments, merge=True)
+
+    return https_fn.Response(
+        json.dumps({'migrated': total, 'skipped': skipped}),
+        status=200, mimetype='application/json'
+    )
