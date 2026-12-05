@@ -6991,8 +6991,9 @@ List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
     final lon = minLon + (r.$1 / w) * (maxLon - minLon);
     final twiNorm = (r.$3 / maxTwi).clamp(0.0, 1.0);
     final eco = _ecoScore(ecoFeatures.isNotEmpty ? _ecoPropsAt(lat, lon, ecoFeatures) : null);
-    // 65% LiDAR TWI + 35% écoforestier
-    final combined = (twiNorm * 0.65 + eco * 0.35).clamp(0.0, 1.0);
+    final combined = ecoFeatures.isNotEmpty
+        ? (twiNorm * 0.65 + eco * 0.35).clamp(0.0, 1.0)
+        : twiNorm; // 100% TWI quand aucune carte éco chargée
     return [lat, lon, combined];
   }).toList();
 }
