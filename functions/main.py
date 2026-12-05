@@ -397,25 +397,26 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
             if lat is not None and lon is not None:
                 points.append({'lat': float(lat), 'lon': float(lon)})
 
+    debug = {'points_found': len(points)}
+
     if not points:
         return https_fn.Response(
             json.dumps({'migrated': 0, 'skipped': 0}),
             status=200, mimetype='application/json'
         )
 
-    print(f'Souilles trouvées: {len(points)}')
-
     # 2. Trouver les feuillets uniques couvrant ces points
     index = _load_index()
-    print(f'Index feuillets: {len(index)} feuillets, CRS={index.crs}, cols={list(index.columns)}')
-    if not index.empty:
-        sample_pt = points[0]
-        pt_test = Point(sample_pt['lon'], sample_pt['lat'])
-        print(f'Point test: lon={sample_pt["lon"]}, lat={sample_pt["lat"]}')
-        test_match = index[index.contains(pt_test)]
-        test_match2 = index[index.intersects(pt_test)]
-        print(f'  contains: {len(test_match)}, intersects: {len(test_match2)}')
-        print(f'  Index bounds: {index.total_bounds}')
+    debug['index_len'] = len(index)
+    debug['index_bounds'] = list(index.total_bounds) if not index.empty else []
+    debug['index_cols'] = list(index.columns)
+
+    if not index.empty and points:
+        sample = points[0]
+        pt_test = Point(sample['lon'], sample['lat'])
+        debug['sample_pt'] = {'lon': sample['lon'], 'lat': sample['lat']}
+        debug['sample_contains'] = int(index[index.contains(pt_test)].shape[0])
+        debug['sample_intersects'] = int(index[index.intersects(pt_test)].shape[0])
 
     feuillet_points: dict = {}
     skipped = 0
@@ -429,7 +430,14 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
         lien = matches.iloc[0]['Lien_GPKG']
         feuillet_points.setdefault((feuillet_id, lien), []).append(pt)
 
-    print(f'Feuillets à télécharger: {len(feuillet_points)}, skipped sans feuillet: {skipped}')
+    debug['feuillets_found'] = len(feuillet_points)
+    debug['skipped_no_feuillet'] = skipped
+
+    if not feuillet_points:
+        return https_fn.Response(
+            json.dumps({'migrated': 0, 'skipped': skipped, 'debug': debug}),
+            status=200, mimetype='application/json'
+        )
 
     # 3. Pour chaque feuillet, télécharger et faire point-in-polygon
     updates_batch: dict = {}
@@ -476,7 +484,7 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
                 total += 1
                 print(f'  [{total}] drain={drain} ess={ess} eco={eco}')
         except Exception as e:
-            print(f'Erreur feuillet {feuillet_id}: {e}')
+            debug.setdefault('errors', []).append(f'{feuillet_id}: {e}')
             skipped += len(pts)
 
     if updates_batch:
@@ -491,6 +499,6 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
         db.collection('config').doc('souille_signature').set(final, merge=True)
 
     return https_fn.Response(
-        json.dumps({'migrated': total, 'skipped': skipped}),
+        json.dumps({'migrated': total, 'skipped': skipped, 'debug': debug}),
         status=200, mimetype='application/json'
     )
