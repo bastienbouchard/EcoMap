@@ -47,6 +47,19 @@ class SatelliteCacheService {
     return ((1 - math.log(math.tan(r) + 1 / math.cos(r)) / math.pi) / 2 * (1 << z)).floor();
   }
 
+  // Grille EPSG:4326 (équirectangulaire) pour les couches WMS LiDAR
+  static int _lonToX4326(double lon, int z) => ((lon + 180) / 360 * (1 << z)).floor();
+  static int _latToY4326(double lat, int z) => ((90 - lat) / 180 * (1 << z)).floor();
+
+  static String _tileToEpsg4326Bbox(int z, int x, int y) {
+    final n = 1 << z;
+    final minLon = x / n * 360.0 - 180.0;
+    final maxLon = (x + 1) / n * 360.0 - 180.0;
+    final maxLat = 90.0 - y / n * 180.0;
+    final minLat = 90.0 - (y + 1) / n * 180.0;
+    return '$minLat,$minLon,$maxLat,$maxLon';
+  }
+
   static int estimateTileCount(
     double minLat, double minLon, double maxLat, double maxLon, {
     int minZoom = 10, int maxZoom = 17,
@@ -118,6 +131,130 @@ class SatelliteCacheService {
     } finally {
       client.close();
     }
+  }
+
+  /// Télécharge des tuiles WMS (EPSG:4326) pour usage hors-ligne LiDAR.
+  /// Le template doit contenir `{bbox}` → remplacé par `minLat,minLon,maxLat,maxLon`.
+  static Future<void> downloadWmsTiles4326({
+    required String urlTemplate,
+    required double minLat,
+    required double maxLon,
+    required double maxLat,
+    required double minLon,
+    int minZoom = 10,
+    int maxZoom = 13,
+    void Function(int done, int total, String status)? onProgress,
+  }) async {
+    final urls = <String>[];
+    for (int z = minZoom; z <= maxZoom; z++) {
+      final x0 = _lonToX4326(minLon, z), x1 = _lonToX4326(maxLon, z);
+      final y0 = _latToY4326(maxLat, z), y1 = _latToY4326(minLat, z);
+      for (int x = x0; x <= x1; x++) {
+        for (int y = y0; y <= y1; y++) {
+          urls.add(urlTemplate.replaceAll('{bbox}', _tileToEpsg4326Bbox(z, x, y)));
+        }
+      }
+    }
+    final total = urls.length;
+    int done = 0;
+    int errors = 0;
+    final client = http.Client();
+    try {
+      for (final url in urls) {
+        final existing = await getTile(url);
+        if (existing != null) {
+          done++;
+          onProgress?.call(done, total, 'Tuile $done/$total');
+          continue;
+        }
+        try {
+          final resp = await client.get(Uri.parse(url)).timeout(const Duration(seconds: 15));
+          if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
+            await putTile(url, resp.bodyBytes);
+          } else {
+            errors++;
+          }
+        } catch (_) {
+          errors++;
+        }
+        done++;
+        onProgress?.call(done, total,
+            errors > 0 ? 'Tuile $done/$total ($errors erreurs)' : 'Tuile $done/$total');
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  static int estimateWmsTileCount4326(
+    double minLat, double minLon, double maxLat, double maxLon, {
+    int minZoom = 10, int maxZoom = 13,
+  }) {
+    int total = 0;
+    for (int z = minZoom; z <= maxZoom; z++) {
+      final x0 = _lonToX4326(minLon, z), x1 = _lonToX4326(maxLon, z);
+      final y0 = _latToY4326(maxLat, z), y1 = _latToY4326(minLat, z);
+      total += (x1 - x0 + 1) * (y1 - y0 + 1);
+    }
+    return total;
+  }
+
+  /// Assemble des tuiles WMS EPSG:4326 cachées en une image composite pour
+  /// l'analyse hors-ligne (l'image résultante est équirectangulaire).
+  static Future<Map<String, dynamic>?> stitchWmsTiles4326({
+    required String urlTemplate,
+    required double minLat,
+    required double maxLat,
+    required double minLon,
+    required double maxLon,
+    required int zoom,
+  }) async {
+    const tileSize = 256;
+    final x0 = _lonToX4326(minLon, zoom);
+    final x1 = _lonToX4326(maxLon, zoom);
+    final y0 = _latToY4326(maxLat, zoom);
+    final y1 = _latToY4326(minLat, zoom);
+    final cols = x1 - x0 + 1;
+    final rows = y1 - y0 + 1;
+    final outW = cols * tileSize;
+    final outH = rows * tileSize;
+    final output = Uint8List(outW * outH * 4);
+    int found = 0;
+    for (int x = x0; x <= x1; x++) {
+      for (int y = y0; y <= y1; y++) {
+        final url = urlTemplate.replaceAll('{bbox}', _tileToEpsg4326Bbox(zoom, x, y));
+        final cached = await getTile(url);
+        if (cached == null) continue;
+        try {
+          final codec = await ui.instantiateImageCodec(cached);
+          final frame = await codec.getNextFrame();
+          final img = frame.image;
+          final bytes = (await img.toByteData(format: ui.ImageByteFormat.rawRgba))!
+              .buffer.asUint8List();
+          img.dispose();
+          final gx = x - x0;
+          final gy = y - y0;
+          for (int row = 0; row < tileSize; row++) {
+            final srcOff = row * tileSize * 4;
+            final dstRow = gy * tileSize + row;
+            final dstOff = (dstRow * outW + gx * tileSize) * 4;
+            output.setRange(dstOff, dstOff + tileSize * 4, bytes, srcOff);
+          }
+          found++;
+        } catch (_) {}
+      }
+    }
+    if (found == 0) return null;
+    final n = 1 << zoom;
+    return {
+      'bytes': output,
+      'width': outW,
+      'height': outH,
+      'minLat': 90.0 - (y1 + 1) / n * 180.0,
+      'maxLat': 90.0 - y0 / n * 180.0,
+      'minLon': x0 / n * 360.0 - 180.0,
+      'maxLon': (x1 + 1) / n * 360.0 - 180.0,
+    };
   }
 
   static Future<int> countCachedTiles() async {

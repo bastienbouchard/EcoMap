@@ -1682,6 +1682,95 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     };
   }
 
+  // URLs templates WMS LiDAR (EPSG:4326, {bbox} = minLat,minLon,maxLat,maxLon)
+  static const _lidarTwiUrl =
+      'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?SERVICE=WMS&VERSION=1.3.0'
+      '&REQUEST=GetMap&LAYERS=lidar_twi&CRS=EPSG:4326&BBOX={bbox}'
+      '&WIDTH=256&HEIGHT=256&FORMAT=image/png&STYLES=&TRANSPARENT=false';
+  static const _lidarHydroUrl =
+      'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?SERVICE=WMS&VERSION=1.3.0'
+      '&REQUEST=GetMap&LAYERS=hydrolidar_lits&CRS=EPSG:4326&BBOX={bbox}'
+      '&WIDTH=256&HEIGHT=256&FORMAT=image/png&STYLES=&TRANSPARENT=true';
+
+  /// Récupère les images LiDAR (TWI + hydro) pour les bounds donnés.
+  /// En ligne : WMS GetMap 512×512. Hors-ligne : assemblage de tuiles cachées.
+  /// Retourne null si les données ne sont pas disponibles.
+  Future<Map<String, dynamic>?> _fetchLidarData(LatLngBounds b) async {
+    if (!SatelliteCacheService.isOnline) {
+      final zoom = _mapController.camera.zoom.round().clamp(10, 13);
+      final twiStitch = await SatelliteCacheService.stitchWmsTiles4326(
+        urlTemplate: _lidarTwiUrl,
+        minLat: b.south, maxLat: b.north, minLon: b.west, maxLon: b.east,
+        zoom: zoom,
+      );
+      if (twiStitch == null) return null;
+      Map<String, dynamic>? hydroStitch;
+      try {
+        hydroStitch = await SatelliteCacheService.stitchWmsTiles4326(
+          urlTemplate: _lidarHydroUrl,
+          minLat: b.south, maxLat: b.north, minLon: b.west, maxLon: b.east,
+          zoom: zoom,
+        );
+      } catch (_) {}
+      return {
+        'twiBytes': twiStitch['bytes'],
+        'hydroBytes': hydroStitch?['bytes'],
+        'width': twiStitch['width'],
+        'height': twiStitch['height'],
+        'minLat': twiStitch['minLat'],
+        'maxLat': twiStitch['maxLat'],
+        'minLon': twiStitch['minLon'],
+        'maxLon': twiStitch['maxLon'],
+      };
+    }
+
+    // Online : GetMap 512×512
+    const base = 'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?'
+        'SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap'
+        '&WIDTH=512&HEIGHT=512&CRS=EPSG:4326&FORMAT=image/png';
+    final bbox = '${b.south},${b.west},${b.north},${b.east}';
+    final resps = await Future.wait([
+      http.get(Uri.parse('$base&LAYERS=lidar_twi&BBOX=$bbox&TRANSPARENT=false'))
+          .timeout(const Duration(seconds: 20)),
+      http.get(Uri.parse('$base&LAYERS=hydrolidar_lits&BBOX=$bbox&TRANSPARENT=true'))
+          .timeout(const Duration(seconds: 20)),
+    ]);
+    final twiResp = resps[0];
+    final hydroResp = resps[1];
+    if (twiResp.statusCode != 200) return null;
+    if (!(twiResp.headers['content-type'] ?? '').contains('image')) return null;
+
+    final twiCodec = await ui.instantiateImageCodec(twiResp.bodyBytes);
+    final twiFrame = await twiCodec.getNextFrame();
+    final twiImg = twiFrame.image;
+    final imgW = twiImg.width;
+    final imgH = twiImg.height;
+    final twiBytes = (await twiImg.toByteData(format: ui.ImageByteFormat.rawRgba))!
+        .buffer.asUint8List();
+    twiImg.dispose();
+
+    Uint8List? hydroBytes;
+    if (hydroResp.statusCode == 200 &&
+        (hydroResp.headers['content-type'] ?? '').contains('image')) {
+      final hCodec = await ui.instantiateImageCodec(hydroResp.bodyBytes);
+      final hFrame = await hCodec.getNextFrame();
+      final hImg = hFrame.image;
+      hydroBytes = (await hImg.toByteData(format: ui.ImageByteFormat.rawRgba))!
+          .buffer.asUint8List();
+      hImg.dispose();
+    }
+    return {
+      'twiBytes': twiBytes,
+      'hydroBytes': hydroBytes,
+      'width': imgW,
+      'height': imgH,
+      'minLat': b.south,
+      'maxLat': b.north,
+      'minLon': b.west,
+      'maxLon': b.east,
+    };
+  }
+
   Future<void> _toggleSouilles() async {
     if (!_requirePremium()) return;
     if (_showSouilles) {
@@ -1692,49 +1781,15 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     setState(() => _loadingSouilles = true);
     try {
       final b = _mapController.camera.visibleBounds;
-      final bbox = '${b.south},${b.west},${b.north},${b.east}';
-      const base = 'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?'
-          'SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap'
-          '&WIDTH=512&HEIGHT=512&CRS=EPSG:4326&FORMAT=image/png';
-
-      // Télécharger TWI + réseau hydro en parallèle
-      final resps = await Future.wait([
-        http.get(Uri.parse('$base&LAYERS=lidar_twi&BBOX=$bbox&TRANSPARENT=false'))
-            .timeout(const Duration(seconds: 20)),
-        http.get(Uri.parse('$base&LAYERS=hydrolidar_lits&BBOX=$bbox&TRANSPARENT=true'))
-            .timeout(const Duration(seconds: 20)),
-      ]);
-
-      final twiResp = resps[0];
-      final hydroResp = resps[1];
-
-      if (twiResp.statusCode != 200) throw Exception('WMS TWI ${twiResp.statusCode}');
-      if (!(twiResp.headers['content-type'] ?? '').contains('image')) {
-        if (mounted) _snack('Données LiDAR non disponibles pour cette zone');
-        setState(() => _loadingSouilles = false);
+      final lidar = await _fetchLidarData(b);
+      if (lidar == null) {
+        if (mounted) {
+          _snack(SatelliteCacheService.isOnline
+              ? 'Données LiDAR non disponibles pour cette zone'
+              : 'LiDAR non disponible hors réseau — téléchargez votre territoire');
+          setState(() => _loadingSouilles = false);
+        }
         return;
-      }
-
-      // Décoder TWI
-      final twiCodec = await ui.instantiateImageCodec(twiResp.bodyBytes);
-      final twiFrame = await twiCodec.getNextFrame();
-      final twiImg = twiFrame.image;
-      final imgW = twiImg.width;
-      final imgH = twiImg.height;
-      final twiBytes = (await twiImg.toByteData(format: ui.ImageByteFormat.rawRgba))!
-          .buffer.asUint8List();
-      twiImg.dispose();
-
-      // Décoder couche hydro (masque cours d'eau)
-      Uint8List? hydroBytes;
-      if (hydroResp.statusCode == 200 &&
-          (hydroResp.headers['content-type'] ?? '').contains('image')) {
-        final hCodec = await ui.instantiateImageCodec(hydroResp.bodyBytes);
-        final hFrame = await hCodec.getNextFrame();
-        final hImg = hFrame.image;
-        hydroBytes = (await hImg.toByteData(format: ui.ImageByteFormat.rawRgba))!
-            .buffer.asUint8List();
-        hImg.dispose();
       }
 
       final ecoFeatures = (geoJson['features'] as List?) ?? [];
@@ -1743,7 +1798,6 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
             .collection('config').doc('souille_signature').get();
         if (gDoc.exists) _cachedGlobalSig = gDoc.data() ?? {};
       } catch (_) {}
-      // Migration one-shot des anciennes souilles (arrière-plan, première fois seulement)
       if (ecoFeatures.isNotEmpty) _migrateAnciennesSouilles(ecoFeatures);
       _cachedSouilleSignature = _souilleSignature(ecoFeatures, globalSig: _cachedGlobalSig);
       final signature = _cachedSouilleSignature;
@@ -1751,14 +1805,14 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       final maxResults = zoom >= 15 ? 15 : zoom >= 13 ? 10 : zoom >= 11 ? 7 : 5;
       final minDistFactor = zoom >= 14 ? 10 : zoom >= 12 ? 7 : 5;
       final spots = await compute(_analyzeTWIPixels, {
-        'bytes': twiBytes,
-        'hydroBytes': hydroBytes,
-        'width': imgW,
-        'height': imgH,
-        'minLat': b.south,
-        'maxLat': b.north,
-        'minLon': b.west,
-        'maxLon': b.east,
+        'bytes': lidar['twiBytes'],
+        'hydroBytes': lidar['hydroBytes'],
+        'width': lidar['width'],
+        'height': lidar['height'],
+        'minLat': lidar['minLat'],
+        'maxLat': lidar['maxLat'],
+        'minLon': lidar['minLon'],
+        'maxLon': lidar['maxLon'],
         'ecoFeatures': ecoFeatures,
         'signature': signature,
         'maxResults': maxResults,
@@ -1791,48 +1845,21 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     if (!_showSouilles) return;
     try {
       final b = _mapController.camera.visibleBounds;
-      final bbox = '${b.south},${b.west},${b.north},${b.east}';
-      const base = 'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?'
-          'SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap'
-          '&WIDTH=512&HEIGHT=512&CRS=EPSG:4326&FORMAT=image/png';
-      final resps = await Future.wait([
-        http.get(Uri.parse('$base&LAYERS=lidar_twi&BBOX=$bbox&TRANSPARENT=false'))
-            .timeout(const Duration(seconds: 20)),
-        http.get(Uri.parse('$base&LAYERS=hydrolidar_lits&BBOX=$bbox&TRANSPARENT=true'))
-            .timeout(const Duration(seconds: 20)),
-      ]);
-      final twiResp = resps[0];
-      final hydroResp = resps[1];
-      if (twiResp.statusCode != 200) return;
-      if (!(twiResp.headers['content-type'] ?? '').contains('image')) return;
-      final twiCodec = await ui.instantiateImageCodec(twiResp.bodyBytes);
-      final twiFrame = await twiCodec.getNextFrame();
-      final twiImg = twiFrame.image;
-      final imgW = twiImg.width;
-      final imgH = twiImg.height;
-      final twiBytes = (await twiImg.toByteData(format: ui.ImageByteFormat.rawRgba))!
-          .buffer.asUint8List();
-      twiImg.dispose();
-      Uint8List? hydroBytes;
-      if (hydroResp.statusCode == 200 &&
-          (hydroResp.headers['content-type'] ?? '').contains('image')) {
-        final hCodec = await ui.instantiateImageCodec(hydroResp.bodyBytes);
-        final hFrame = await hCodec.getNextFrame();
-        final hImg = hFrame.image;
-        hydroBytes = (await hImg.toByteData(format: ui.ImageByteFormat.rawRgba))!
-            .buffer.asUint8List();
-        hImg.dispose();
-      }
+      final lidar = await _fetchLidarData(b);
+      if (lidar == null) return;
       final ecoFeatures = (geoJson['features'] as List?) ?? [];
       final zoom = _mapController.camera.zoom;
       final maxResults = zoom >= 15 ? 15 : zoom >= 13 ? 10 : zoom >= 11 ? 7 : 5;
       final minDistFactor = zoom >= 14 ? 10 : zoom >= 12 ? 7 : 5;
       final spots = await compute(_analyzeTWIPixels, {
-        'bytes': twiBytes,
-        'hydroBytes': hydroBytes,
-        'width': imgW, 'height': imgH,
-        'minLat': b.south, 'maxLat': b.north,
-        'minLon': b.west, 'maxLon': b.east,
+        'bytes': lidar['twiBytes'],
+        'hydroBytes': lidar['hydroBytes'],
+        'width': lidar['width'],
+        'height': lidar['height'],
+        'minLat': lidar['minLat'],
+        'maxLat': lidar['maxLat'],
+        'minLon': lidar['minLon'],
+        'maxLon': lidar['maxLon'],
         'ecoFeatures': ecoFeatures,
         'signature': _cachedSouilleSignature,
         'maxResults': maxResults,
@@ -4017,6 +4044,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         },
       ),
       children: [
+        const ColoredBox(color: Color(0xFF111111)),
         TileLayer(
           key: ValueKey('$_satellite-$_satSource-${_isOnline ? 1 : 0}'),
           urlTemplate: _satellite
@@ -5696,6 +5724,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       {'label': 'Satellite ESRI', 'key': 'esri', 'icon': '🛰️'},
       {'label': 'Satellite Mapbox', 'key': 'mapbox', 'icon': '🛰️'},
       {'label': 'Relief topographique', 'key': 'topo', 'icon': '⛰️'},
+      {'label': 'LiDAR souilles', 'key': 'lidar', 'icon': '💧'},
     ];
     final selected = {for (final s in allSources) s['key']!: true};
     final nomCtrl = TextEditingController();
@@ -5767,6 +5796,10 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       if (sel['mapbox'] == true) {'label': 'Satellite Mapbox', 'url': 'https://api.mapbox.com/styles/v1/mapbox/satellite-v9/tiles/{z}/{x}/{y}?access_token=$_mapboxToken'},
       if (sel['topo'] == true) {'label': 'Relief topographique', 'url': 'https://tile.opentopomap.org/{z}/{x}/{y}.png'},
     ];
+    final lidarSources = <Map<String, String>>[
+      if (sel['lidar'] == true) {'label': 'LiDAR TWI',   'url': _lidarTwiUrl},
+      if (sel['lidar'] == true) {'label': 'LiDAR Hydro', 'url': _lidarHydroUrl},
+    ];
 
     try {
       // 1. Carte écoforestière (polygones GeoJSON)
@@ -5802,6 +5835,31 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
               },
             );
           } catch (_) {}
+        }
+      }
+
+      // 3. Tuiles LiDAR (WMS EPSG:4326)
+      if (lidarSources.isNotEmpty) {
+        final lidarCount = SatelliteCacheService.estimateWmsTileCount4326(
+            minLat, minLon, maxLat, maxLon);
+        if (lidarCount <= 5000) {
+          for (int i = 0; i < lidarSources.length; i++) {
+            final src = lidarSources[i];
+            if (mounted) setState(() { _zoneProgress = 0; _zoneStatus = '${src['label']} (${i + 1}/${lidarSources.length})…'; });
+            try {
+              await SatelliteCacheService.downloadWmsTiles4326(
+                urlTemplate: src['url']!,
+                minLat: minLat, minLon: minLon,
+                maxLat: maxLat, maxLon: maxLon,
+                onProgress: (done, total, s) {
+                  if (mounted) setState(() {
+                    _zoneProgress = total > 0 ? done / total : null;
+                    _zoneStatus = '${src['label']} · $s';
+                  });
+                },
+              );
+            } catch (_) {}
+          }
         }
       }
 
