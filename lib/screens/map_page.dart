@@ -238,6 +238,10 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
   bool _loadingSalines = false;
   List<Map<String, dynamic>> _salines = [];
 
+  bool _showSouilles = false;
+  bool _loadingSouilles = false;
+  List<LatLng> _souilleSpots = [];
+
   // ── Tracé GPS ──
   bool _recording = false;
   List<LatLng> _trackPoints = [];
@@ -1489,6 +1493,69 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       });
     } catch (_) {
       if (mounted) setState(() => _loadingSalines = false);
+    }
+  }
+
+  Future<void> _toggleSouilles() async {
+    if (!_requirePremium()) return;
+    if (_showSouilles) {
+      setState(() { _showSouilles = false; _souilleSpots = []; });
+      return;
+    }
+    setState(() => _loadingSouilles = true);
+    try {
+      final b = _mapController.camera.visibleBounds;
+      final uri = Uri.parse(
+        'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?'
+        'SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap'
+        '&LAYERS=lidar_twi'
+        '&BBOX=${b.south},${b.west},${b.north},${b.east}'
+        '&WIDTH=512&HEIGHT=512'
+        '&CRS=EPSG:4326'
+        '&FORMAT=image/png'
+        '&TRANSPARENT=false',
+      );
+      final resp = await http.get(uri).timeout(const Duration(seconds: 20));
+      if (resp.statusCode != 200) throw Exception('WMS ${resp.statusCode}');
+      final ct = resp.headers['content-type'] ?? '';
+      if (!ct.contains('image')) {
+        if (mounted) _snack('Données LiDAR non disponibles pour cette zone');
+        setState(() => _loadingSouilles = false);
+        return;
+      }
+      final codec = await ui.instantiateImageCodec(resp.bodyBytes);
+      final frame = await codec.getNextFrame();
+      final img = frame.image;
+      final imgW = img.width;
+      final imgH = img.height;
+      final byteData = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      img.dispose();
+      if (byteData == null) throw Exception('Image decode failed');
+      final spots = await compute(_analyzeTWIPixels, {
+        'bytes': byteData.buffer.asUint8List(),
+        'width': imgW,
+        'height': imgH,
+        'minLat': b.south,
+        'maxLat': b.north,
+        'minLon': b.west,
+        'maxLon': b.east,
+      });
+      if (!mounted) return;
+      if (spots.isEmpty) {
+        _snack('Aucune zone humide LiDAR détectée dans cette zone');
+        setState(() => _loadingSouilles = false);
+        return;
+      }
+      setState(() {
+        _souilleSpots = spots.map((s) => LatLng(s[0], s[1])).toList();
+        _showSouilles = true;
+        _loadingSouilles = false;
+      });
+    } catch (e) {
+      if (mounted) {
+        _snack('Erreur analyse LiDAR: $e');
+        setState(() => _loadingSouilles = false);
+      }
     }
   }
 
@@ -3938,6 +4005,8 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
           _buildPinchMarkers(),
         if (_showSalines && _salines.isNotEmpty)
           _buildSalineMarkers(),
+        if (_showSouilles && _souilleSpots.isNotEmpty)
+          _buildSouilleMarkers(),
         if (_groupeActif && _tracesGroupeVisible && _tracesGroupe.isNotEmpty)
           _buildGroupeTracePolylines(),
         if (_groupeActif && _tracesGroupeVisible && _tracesGroupe.isNotEmpty)
@@ -4981,6 +5050,101 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     );
   }
 
+  MarkerLayer _buildSouilleMarkers() {
+    return MarkerLayer(
+      markers: _souilleSpots.asMap().entries.map((e) {
+        final idx = e.key;
+        final pos = e.value;
+        return Marker(
+          point: pos,
+          width: 44, height: 54,
+          child: GestureDetector(
+            onTap: () => showDialog(
+              context: context,
+              builder: (_) => StatefulBuilder(builder: (ctx, setDlgState) => AlertDialog(
+                backgroundColor: const Color(0xFF2D2D2D),
+                title: Row(children: [
+                  const Expanded(child: Text('Zone de souille',
+                      style: TextStyle(color: Colors.white, fontSize: 15))),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Color(0xFF29B6F6), size: 20),
+                    onPressed: () => Navigator.pop(ctx),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                  ),
+                ]),
+                content: Column(mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Dépression humide détectée par analyse LiDAR TWI (Topographic Wetness Index). Terrain propice aux souilles d\'orignal.',
+                        style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4)),
+                    const SizedBox(height: 12),
+                    _coordsWidget(pos),
+                  ]),
+                actions: [
+                  ElevatedButton.icon(
+                    onPressed: () {
+                      _togglePin('souille', pos);
+                      setDlgState(() {});
+                    },
+                    icon: Icon(
+                      _isPinned(pos) ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                      size: 16),
+                    label: Text(_isPinned(pos) ? 'Désépingler' : 'Épingler'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF29B6F6),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      textStyle: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                  ElevatedButton.icon(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      Navigator.push(context, MaterialPageRoute(
+                        builder: (_) => NavigationPage(
+                          parcours: [_currentPosition, pos],
+                          score: 0, windDeg: _windDeg,
+                        ),
+                      ));
+                    },
+                    icon: const Icon(Icons.navigation, size: 16),
+                    label: const Text('Naviguer'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF37474F),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      textStyle: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                ],
+              )),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 22, height: 22,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF29B6F6),
+                    shape: BoxShape.circle,
+                    boxShadow: [BoxShadow(color: const Color(0xFF29B6F6).withOpacity(0.5), blurRadius: 6, spreadRadius: 1)],
+                  ),
+                  child: Center(
+                    child: Text('${idx + 1}',
+                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+                Container(width: 2, height: 10, color: const Color(0xFF29B6F6)),
+                const Icon(Icons.water_drop_rounded, color: Color(0xFF29B6F6), size: 10),
+              ],
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
   Widget _pinMarker(String type) {
     return Column(mainAxisSize: MainAxisSize.min, children: [
       Container(
@@ -5957,6 +6121,15 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
                     ),
                     const SizedBox(height: 6),
                     mapActionBtn(
+                      icon: Icons.water_drop_rounded,
+                      label: 'Souille',
+                      color: const Color(0xFF29B6F6),
+                      active: _showSouilles,
+                      loading: _loadingSouilles,
+                      onTap: _toggleSouilles,
+                    ),
+                    const SizedBox(height: 6),
+                    mapActionBtn(
                       icon: Icons.route_rounded,
                       label: 'Parcours',
                       color: const Color(0xFFFF6B35),
@@ -6533,4 +6706,52 @@ class _RoadSeg {
     required this.minLat, required this.maxLat,
     required this.minLon, required this.maxLon,
   });
+}
+
+List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
+  final bytes = args['bytes'] as Uint8List;
+  final w = args['width'] as int;
+  final h = args['height'] as int;
+  final minLat = args['minLat'] as double;
+  final maxLat = args['maxLat'] as double;
+  final minLon = args['minLon'] as double;
+  final maxLon = args['maxLon'] as double;
+
+  final scored = <(int, int, int)>[];
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      final idx = (y * w + x) * 4;
+      final r = bytes[idx];
+      final g = bytes[idx + 1];
+      final b = bytes[idx + 2];
+      final a = bytes[idx + 3];
+      if (a < 64) continue;
+      if (r > 240 && g > 240 && b > 240) continue;
+      // Haute TWI = zones humides = bleu/cyan dominant
+      final score = b - ((r + g) >> 1);
+      if (score > 20) scored.add((x, y, score));
+    }
+  }
+  if (scored.isEmpty) return [];
+  scored.sort((a, b) => b.$3.compareTo(a.$3));
+
+  final minDist = w ~/ 5;
+  final result = <(int, int)>[];
+  for (final p in scored) {
+    final tooClose = result.any((r) {
+      final dx = p.$1 - r.$1;
+      final dy = p.$2 - r.$2;
+      return dx * dx + dy * dy < minDist * minDist;
+    });
+    if (!tooClose) {
+      result.add((p.$1, p.$2));
+      if (result.length >= 5) break;
+    }
+  }
+
+  return result.map((r) {
+    final lat = maxLat - (r.$2 / h) * (maxLat - minLat);
+    final lon = minLon + (r.$1 / w) * (maxLon - minLon);
+    return [lat, lon];
+  }).toList();
 }
