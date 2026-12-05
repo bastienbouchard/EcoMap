@@ -1557,12 +1557,36 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     }
   }
 
-  Map<String, dynamic> _souilleSignature(List ecoFeatures) {
+  Future<void> _contribuerSignatureGlobale(LatLng pos) async {
+    try {
+      final features = (geoJson['features'] as List?) ?? [];
+      if (features.isEmpty) return;
+      final props = _ecoPropsAt(pos.latitude, pos.longitude, features);
+      if (props == null) return;
+      final d = props['cl_drai'];
+      final dInt = d is int ? d : int.tryParse(d?.toString() ?? '') ?? -1;
+      final ess = (props['gr_ess'] as String? ?? '').toUpperCase();
+      final typeEco = props['type_eco'] as String? ?? '';
+      final eco = typeEco.length >= 2 ? typeEco.substring(0, 2).toUpperCase() : '';
+      final updates = <String, dynamic>{'total': FieldValue.increment(1)};
+      if (dInt >= 0) {
+        updates['drain_sum'] = FieldValue.increment(dInt);
+        updates['drain_count'] = FieldValue.increment(1);
+      }
+      if (ess.isNotEmpty) updates['ess_counts.$ess'] = FieldValue.increment(1);
+      if (eco.isNotEmpty) updates['eco_counts.$eco'] = FieldValue.increment(1);
+      await FirebaseFirestore.instance
+          .collection('config').doc('souille_signature')
+          .set(updates, SetOptions(merge: true));
+    } catch (_) {}
+  }
+
+  Map<String, dynamic> _souilleSignature(List ecoFeatures, {Map<String, dynamic> globalSig = const {}}) {
     final confirmed = [
       ..._observations.where((o) => (o['name'] as String?) == 'Souille'),
       ..._obsGroupe.where((o) => (o['name'] as String?) == 'Souille'),
     ];
-    if (confirmed.isEmpty || ecoFeatures.isEmpty) return {'count': 0};
+    if (confirmed.isEmpty && ecoFeatures.isEmpty && globalSig.isEmpty) return {'count': 0};
     final drains = <int>[], esss = <String>[], ecos = <String>[];
     for (final o in confirmed) {
       final pos = o['pos'] as LatLng?;
@@ -1577,6 +1601,28 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       final t = p['type_eco'] as String? ?? '';
       if (t.length >= 2) ecos.add(t.substring(0, 2).toUpperCase());
     }
+    // Fusion avec la signature globale anonyme (poids 0.5x vs local)
+    final globalTotal = (globalSig['total'] as num?)?.toInt() ?? 0;
+    if (globalTotal > 0) {
+      final gDrainCount = (globalSig['drain_count'] as num?)?.toInt() ?? 0;
+      final gDrainSum = (globalSig['drain_sum'] as num?)?.toInt() ?? 0;
+      if (gDrainCount > 0) {
+        final gAvgDrain = gDrainSum ~/ gDrainCount;
+        final virtualCount = (globalTotal / 2).round().clamp(1, 20);
+        for (int i = 0; i < virtualCount; i++) drains.add(gAvgDrain);
+      }
+      final essCounts = (globalSig['ess_counts'] as Map?)?.cast<String, dynamic>() ?? {};
+      essCounts.forEach((k, v) {
+        final n = ((v as num?)?.toInt() ?? 0) ~/ 2;
+        for (int i = 0; i < n.clamp(0, 10); i++) esss.add(k);
+      });
+      final ecoCounts = (globalSig['eco_counts'] as Map?)?.cast<String, dynamic>() ?? {};
+      ecoCounts.forEach((k, v) {
+        final n = ((v as num?)?.toInt() ?? 0) ~/ 2;
+        for (int i = 0; i < n.clamp(0, 10); i++) ecos.add(k);
+      });
+    }
+    if (drains.isEmpty && esss.isEmpty && ecos.isEmpty) return {'count': 0};
     String mostCommon(List<String> lst) {
       if (lst.isEmpty) return '';
       final counts = <String, int>{};
@@ -1585,7 +1631,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     }
     final avgDrain = drains.isEmpty ? -1 : (drains.reduce((a, b) => a + b) / drains.length).round();
     return {
-      'count': confirmed.length,
+      'count': confirmed.length + globalTotal,
       'drain': avgDrain,
       'ess': mostCommon(esss),
       'eco': mostCommon(ecos),
@@ -1648,7 +1694,13 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       }
 
       final ecoFeatures = (geoJson['features'] as List?) ?? [];
-      final signature = _souilleSignature(ecoFeatures);
+      Map<String, dynamic> globalSig = {};
+      try {
+        final gDoc = await FirebaseFirestore.instance
+            .collection('config').doc('souille_signature').get();
+        if (gDoc.exists) globalSig = gDoc.data() ?? {};
+      } catch (_) {}
+      final signature = _souilleSignature(ecoFeatures, globalSig: globalSig);
       final zoom = _mapController.camera.zoom;
       final maxResults = zoom >= 15 ? 15 : zoom >= 13 ? 10 : zoom >= 11 ? 7 : 5;
       final minDistFactor = zoom >= 14 ? 10 : zoom >= 12 ? 7 : 5;
@@ -2358,6 +2410,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       });
       if (mounted) setState(() { obs['id'] = ref.id; obs.remove('pending'); });
       await _persistObsCache(uid);
+      if (obs['name'] == 'Souille') _contribuerSignatureGlobale(pos);
     } catch (_) {
       // Hors ligne — marque comme pending pour sync ultérieure
       if (mounted) setState(() => obs['pending'] = true);
