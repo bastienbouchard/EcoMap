@@ -1505,35 +1505,55 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     setState(() => _loadingSouilles = true);
     try {
       final b = _mapController.camera.visibleBounds;
-      final uri = Uri.parse(
-        'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?'
-        'SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap'
-        '&LAYERS=lidar_twi'
-        '&BBOX=${b.south},${b.west},${b.north},${b.east}'
-        '&WIDTH=512&HEIGHT=512'
-        '&CRS=EPSG:4326'
-        '&FORMAT=image/png'
-        '&TRANSPARENT=false',
-      );
-      final resp = await http.get(uri).timeout(const Duration(seconds: 20));
-      if (resp.statusCode != 200) throw Exception('WMS ${resp.statusCode}');
-      final ct = resp.headers['content-type'] ?? '';
-      if (!ct.contains('image')) {
+      final bbox = '${b.south},${b.west},${b.north},${b.east}';
+      const base = 'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?'
+          'SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap'
+          '&WIDTH=512&HEIGHT=512&CRS=EPSG:4326&FORMAT=image/png';
+
+      // Télécharger TWI + réseau hydro en parallèle
+      final resps = await Future.wait([
+        http.get(Uri.parse('$base&LAYERS=lidar_twi&BBOX=$bbox&TRANSPARENT=false'))
+            .timeout(const Duration(seconds: 20)),
+        http.get(Uri.parse('$base&LAYERS=hydrolidar_lits&BBOX=$bbox&TRANSPARENT=true'))
+            .timeout(const Duration(seconds: 20)),
+      ]);
+
+      final twiResp = resps[0];
+      final hydroResp = resps[1];
+
+      if (twiResp.statusCode != 200) throw Exception('WMS TWI ${twiResp.statusCode}');
+      if (!(twiResp.headers['content-type'] ?? '').contains('image')) {
         if (mounted) _snack('Données LiDAR non disponibles pour cette zone');
         setState(() => _loadingSouilles = false);
         return;
       }
-      final codec = await ui.instantiateImageCodec(resp.bodyBytes);
-      final frame = await codec.getNextFrame();
-      final img = frame.image;
-      final imgW = img.width;
-      final imgH = img.height;
-      final byteData = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
-      img.dispose();
-      if (byteData == null) throw Exception('Image decode failed');
+
+      // Décoder TWI
+      final twiCodec = await ui.instantiateImageCodec(twiResp.bodyBytes);
+      final twiFrame = await twiCodec.getNextFrame();
+      final twiImg = twiFrame.image;
+      final imgW = twiImg.width;
+      final imgH = twiImg.height;
+      final twiBytes = (await twiImg.toByteData(format: ui.ImageByteFormat.rawRgba))!
+          .buffer.asUint8List();
+      twiImg.dispose();
+
+      // Décoder couche hydro (masque cours d'eau)
+      Uint8List? hydroBytes;
+      if (hydroResp.statusCode == 200 &&
+          (hydroResp.headers['content-type'] ?? '').contains('image')) {
+        final hCodec = await ui.instantiateImageCodec(hydroResp.bodyBytes);
+        final hFrame = await hCodec.getNextFrame();
+        final hImg = hFrame.image;
+        hydroBytes = (await hImg.toByteData(format: ui.ImageByteFormat.rawRgba))!
+            .buffer.asUint8List();
+        hImg.dispose();
+      }
+
       final ecoFeatures = (geoJson['features'] as List?) ?? [];
       final spots = await compute(_analyzeTWIPixels, {
-        'bytes': byteData.buffer.asUint8List(),
+        'bytes': twiBytes,
+        'hydroBytes': hydroBytes,
         'width': imgW,
         'height': imgH,
         'minLat': b.south,
@@ -1544,7 +1564,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       });
       if (!mounted) return;
       if (spots.isEmpty) {
-        _snack('Aucune zone humide LiDAR détectée dans cette zone');
+        _snack('Aucune souille détectée — essayez de zoomer sur une zone forestière');
         setState(() => _loadingSouilles = false);
         return;
       }
@@ -6805,8 +6825,29 @@ double _ecoScore(Map<String, dynamic>? props) {
   return score.clamp(0.0, 1.0);
 }
 
+// Flood-fill pour mesurer la taille d'un cluster de pixels humides
+int _clusterSize(int sx, int sy, int w, int h, Uint8List bytes, int threshold, Set<int> visited) {
+  final stack = <(int, int)>[(sx, sy)];
+  int size = 0;
+  while (stack.isNotEmpty && size < 400) {
+    final (x, y) = stack.removeLast();
+    if (x < 0 || x >= w || y < 0 || y >= h) continue;
+    final key = y * w + x;
+    if (visited.contains(key)) continue;
+    final idx = key * 4;
+    final r = bytes[idx]; final g = bytes[idx + 1]; final b = bytes[idx + 2]; final a = bytes[idx + 3];
+    if (a < 64 || r > 240 && g > 240 && b > 240) continue;
+    if (b - ((r + g) >> 1) < threshold) continue;
+    visited.add(key);
+    size++;
+    stack.addAll([(x+1,y),(x-1,y),(x,y+1),(x,y-1)]);
+  }
+  return size;
+}
+
 List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
   final bytes = args['bytes'] as Uint8List;
+  final hydroBytes = args['hydroBytes'] as Uint8List?;
   final w = args['width'] as int;
   final h = args['height'] as int;
   final minLat = args['minLat'] as double;
@@ -6815,39 +6856,55 @@ List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
   final maxLon = args['maxLon'] as double;
   final ecoFeatures = args['ecoFeatures'] as List? ?? [];
 
+  const twiThreshold = 25;
+  // Taille max de cluster : au-delà = lac/rivière
+  const maxClusterPx = 300;
+
   final scored = <(int, int, int)>[];
   for (int y = 0; y < h; y++) {
     for (int x = 0; x < w; x++) {
       final idx = (y * w + x) * 4;
-      final r = bytes[idx];
-      final g = bytes[idx + 1];
-      final b = bytes[idx + 2];
       final a = bytes[idx + 3];
       if (a < 64) continue;
+      final r = bytes[idx]; final g = bytes[idx + 1]; final b = bytes[idx + 2];
       if (r > 240 && g > 240 && b > 240) continue;
-      // Haute TWI = zones humides = bleu/cyan dominant
+
+      // Exclure les pixels sur un cours d'eau cartographié (hydrolidar_lits)
+      if (hydroBytes != null) {
+        final ha = hydroBytes[idx + 3];
+        if (ha > 32) continue; // pixel présent dans la couche hydro → cours d'eau
+      }
+
       final score = b - ((r + g) >> 1);
-      if (score > 20) scored.add((x, y, score));
+      if (score > twiThreshold) scored.add((x, y, score));
     }
   }
   if (scored.isEmpty) return [];
+
+  // Trier par score décroissant
   scored.sort((a, b) => b.$3.compareTo(a.$3));
 
+  // Clustering glouton avec filtre de taille (exclure lacs/grandes zones humides)
   final minDist = w ~/ 5;
+  final clusterVisited = <int>{};
   final result = <(int, int, int)>[];
+
   for (final p in scored) {
     final tooClose = result.any((r) {
-      final dx = p.$1 - r.$1;
-      final dy = p.$2 - r.$2;
+      final dx = p.$1 - r.$1; final dy = p.$2 - r.$2;
       return dx * dx + dy * dy < minDist * minDist;
     });
-    if (!tooClose) {
-      result.add(p);
-      if (result.length >= 5) break;
-    }
+    if (tooClose) continue;
+
+    // Vérifier que ce pixel n'appartient pas à un très grand cluster (lac/rivière)
+    final sz = _clusterSize(p.$1, p.$2, w, h, bytes, twiThreshold, {...clusterVisited});
+    if (sz > maxClusterPx) continue; // trop grand = plan d'eau
+
+    result.add(p);
+    if (result.length >= 5) break;
   }
 
-  // Score max TWI pour normalisation
+  if (result.isEmpty) return [];
   final maxTwi = result.fold<int>(1, (m, p) => p.$3 > m ? p.$3 : m);
 
   return result.map((r) {
@@ -6855,7 +6912,7 @@ List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
     final lon = minLon + (r.$1 / w) * (maxLon - minLon);
     final twiNorm = (r.$3 / maxTwi).clamp(0.0, 1.0);
     final eco = _ecoScore(ecoFeatures.isNotEmpty ? _ecoPropsAt(lat, lon, ecoFeatures) : null);
-    // Combinaison : 65% LiDAR TWI + 35% écoforestier
+    // 65% LiDAR TWI + 35% écoforestier
     final combined = (twiNorm * 0.65 + eco * 0.35).clamp(0.0, 1.0);
     return [lat, lon, combined];
   }).toList();
