@@ -439,43 +439,57 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
             status=200, mimetype='application/json'
         )
 
-    # 3. Pour chaque feuillet, télécharger et faire point-in-polygon
+    # 3. Traiter par lots de 5 feuillets (paramètre offset pour reprendre)
+    import pandas as pd
+    offset = int(req.args.get('offset', 0))
+    batch_size = 5
+    all_items = list(feuillet_points.items())
+    batch = all_items[offset: offset + batch_size]
+    debug['total_feuillets'] = len(all_items)
+    debug['offset'] = offset
+    debug['batch'] = [fid for (fid, _), _ in batch]
+
     updates_batch: dict = {}
     total = 0
-
     empty_gdfs = 0
     no_match = 0
-    for (feuillet_id, lien), pts in feuillet_points.items():
+
+    for (feuillet_id, lien), pts in batch:
         try:
             lons = [p['lon'] for p in pts]
             lats = [p['lat'] for p in pts]
-            bbox = box(min(lons) - 0.05, min(lats) - 0.05,
-                       max(lons) + 0.05, max(lats) + 0.05)
+            bbox = box(min(lons) - 0.01, min(lats) - 0.01,
+                       max(lons) + 0.01, max(lats) + 0.01)
             gdf = _download_and_clip(lien, bbox)
             if gdf.empty:
                 empty_gdfs += 1
                 skipped += len(pts)
                 continue
 
-            for pt in pts:
-                pt_geom = Point(pt['lon'], pt['lat'])
-                match = gdf[gdf.geometry.apply(lambda g: g.contains(pt_geom))]
-                if match.empty:
+            # sjoin pour tous les points du feuillet d'un coup
+            pts_gdf = gpd.GeoDataFrame(
+                pts,
+                geometry=[Point(p['lon'], p['lat']) for p in pts],
+                crs='EPSG:4326'
+            )
+            joined = gpd.sjoin(
+                pts_gdf,
+                gdf[['geometry', 'cl_drai', 'gr_ess', 'type_eco']],
+                how='left', predicate='within'
+            )
+            for _, row in joined.iterrows():
+                if pd.isna(row.get('index_right', float('nan'))):
                     no_match += 1
                     skipped += 1
                     continue
-                row = match.iloc[0]
-
                 drain_raw = row.get('cl_drai')
                 try:
                     drain = int(drain_raw) if drain_raw is not None else -1
                 except (ValueError, TypeError):
                     drain = -1
-
                 ess = str(row.get('gr_ess') or '').upper()
                 type_eco = str(row.get('type_eco') or '')
                 eco = type_eco[:2].upper() if len(type_eco) >= 2 else ''
-
                 updates_batch['total'] = updates_batch.get('total', 0) + 1
                 if drain >= 0:
                     updates_batch['drain_sum'] = updates_batch.get('drain_sum', 0) + drain
@@ -485,13 +499,14 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
                 if eco:
                     updates_batch[f'eco_counts.{eco}'] = updates_batch.get(f'eco_counts.{eco}', 0) + 1
                 total += 1
-                print(f'  [{total}] drain={drain} ess={ess} eco={eco}')
         except Exception as e:
-            debug.setdefault('errors', []).append(f'{feuillet_id}: {type(e).__name__}: {e}')
+            debug.setdefault('errors', []).append(f'{feuillet_id}: {type(e).__name__}: {str(e)[:200]}')
             skipped += len(pts)
 
     debug['empty_gdfs'] = empty_gdfs
     debug['no_match_pts'] = no_match
+    next_offset = offset + batch_size
+    debug['next_offset'] = next_offset if next_offset < len(all_items) else None
 
     if updates_batch:
         # Reconstruct nested structure from dot-notation keys
