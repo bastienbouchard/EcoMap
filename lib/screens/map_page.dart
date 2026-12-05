@@ -1612,6 +1612,9 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       }
 
       final ecoFeatures = (geoJson['features'] as List?) ?? [];
+      final zoom = _mapController.camera.zoom;
+      final maxResults = zoom >= 15 ? 15 : zoom >= 13 ? 10 : zoom >= 11 ? 7 : 5;
+      final minDistFactor = zoom >= 14 ? 10 : zoom >= 12 ? 7 : 5;
       final spots = await compute(_analyzeTWIPixels, {
         'bytes': twiBytes,
         'hydroBytes': hydroBytes,
@@ -1622,6 +1625,8 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         'minLon': b.west,
         'maxLon': b.east,
         'ecoFeatures': ecoFeatures,
+        'maxResults': maxResults,
+        'minDistFactor': minDistFactor,
       });
       if (!mounted) return;
       if (spots.isEmpty) {
@@ -6938,6 +6943,8 @@ List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
   const twiThreshold = 25;
   // Taille max de cluster : au-delà = lac/rivière
   const maxClusterPx = 300;
+  final maxResults = args['maxResults'] as int? ?? 5;
+  final minDistFactor = args['minDistFactor'] as int? ?? 5;
 
   final scored = <(int, int, int)>[];
   for (int y = 0; y < h; y++) {
@@ -6964,7 +6971,7 @@ List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
   scored.sort((a, b) => b.$3.compareTo(a.$3));
 
   // Clustering glouton avec filtre de taille (exclure lacs/grandes zones humides)
-  final minDist = w ~/ 5;
+  final minDist = w ~/ minDistFactor;
   final clusterVisited = <int>{};
   final result = <(int, int, int)>[];
 
@@ -6980,7 +6987,7 @@ List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
     if (sz > maxClusterPx) continue; // trop grand = plan d'eau
 
     result.add(p);
-    if (result.length >= 5) break;
+    if (result.length >= maxResults) break;
   }
 
   if (result.isEmpty) return [];
