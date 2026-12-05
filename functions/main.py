@@ -422,7 +422,7 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
 
     for user_doc in users:
         uid = user_doc.id
-        obs_col = db.collection('users').doc(uid).collection('observations')
+        obs_col = db.collection('users').document(uid).collection('observations')
         souilles = obs_col.where('name', '==', 'Souille').stream()
 
         for s in souilles:
