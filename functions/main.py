@@ -367,100 +367,107 @@ def stripe_webhook(req: https_fn.Request) -> https_fn.Response:
     return https_fn.Response(f'OK email={email_result}', status=200)
 
 
-_ECO_WMS = 'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi'
-
-
-def _eco_attrs_at(lat: float, lon: float) -> dict | None:
-    """GetFeatureInfo WMS pour obtenir cl_drai/gr_ess/type_eco à un point."""
-    # Petit bbox de 10m autour du point (EPSG:4326)
-    delta = 0.0001
-    bbox = f'{lon - delta},{lat - delta},{lon + delta},{lat + delta}'
-    params = {
-        'SERVICE': 'WMS', 'VERSION': '1.3.0', 'REQUEST': 'GetFeatureInfo',
-        'LAYERS': 'CARTE_ECO_MAJ_PROV',
-        'QUERY_LAYERS': 'CARTE_ECO_MAJ_PROV',
-        'CRS': 'EPSG:4326',
-        'BBOX': bbox,
-        'WIDTH': '11', 'HEIGHT': '11',
-        'I': '5', 'J': '5',
-        'INFO_FORMAT': 'application/json',
-        'FEATURE_COUNT': '1',
-    }
-    try:
-        resp = requests.get(_ECO_WMS, params=params, timeout=15, verify=False)
-        if resp.status_code != 200:
-            return None
-        data = resp.json()
-        features = data.get('features', [])
-        if not features:
-            return None
-        return features[0].get('properties', {})
-    except Exception:
-        return None
-
-
 @https_fn.on_request(
     timeout_sec=540,
-    memory=MemoryOption.MB_512,
+    memory=MemoryOption.GB_4,
     region='northamerica-northeast1',
     secrets=["ADMIN_MIGRATE_TOKEN"],
     cors=CorsOptions(cors_origins="*", cors_methods=["POST"]),
 )
 def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
     """Migration one-shot : agrège les attributs éco de toutes les souilles
-    existantes dans config/souille_signature. Protégé par token admin."""
+    existantes dans config/souille_signature via point-in-polygon GPKG."""
     admin_token = os.environ.get('ADMIN_MIGRATE_TOKEN', '')
     if not admin_token or req.headers.get('X-Admin-Token', '') != admin_token:
         return https_fn.Response('Unauthorized', status=401)
 
+    import geopandas as gpd
+    from shapely.geometry import Point, box
+
     db = admin_firestore.client()
-    users = db.collection('users').stream()
 
-    total = 0
-    skipped = 0
-    updates_batch: dict = {}
-
-    for user_doc in users:
+    # 1. Collecter tous les points de souille
+    points = []
+    for user_doc in db.collection('users').stream():
         uid = user_doc.id
         obs_col = db.collection('users').document(uid).collection('observations')
-        souilles = obs_col.where('note', '==', '💧 Souille').stream()
-
-        for s in souilles:
+        for s in obs_col.where('note', '==', '💧 Souille').stream():
             d = s.to_dict()
-            lat = d.get('lat')
-            lon = d.get('lon')
-            if lat is None or lon is None:
-                skipped += 1
+            lat, lon = d.get('lat'), d.get('lon')
+            if lat is not None and lon is not None:
+                points.append({'lat': float(lat), 'lon': float(lon)})
+
+    if not points:
+        return https_fn.Response(
+            json.dumps({'migrated': 0, 'skipped': 0}),
+            status=200, mimetype='application/json'
+        )
+
+    print(f'Souilles trouvées: {len(points)}')
+
+    # 2. Trouver les feuillets uniques couvrant ces points
+    index = _load_index()
+    feuillet_points: dict = {}
+    skipped = 0
+    for pt in points:
+        pt_geom = Point(pt['lon'], pt['lat'])
+        matches = index[index.contains(pt_geom)]
+        if matches.empty:
+            skipped += 1
+            continue
+        feuillet_id = matches.iloc[0]['Feuillet250K']
+        lien = matches.iloc[0]['Lien_GPKG']
+        feuillet_points.setdefault((feuillet_id, lien), []).append(pt)
+
+    print(f'Feuillets à télécharger: {len(feuillet_points)}')
+
+    # 3. Pour chaque feuillet, télécharger et faire point-in-polygon
+    updates_batch: dict = {}
+    total = 0
+
+    for (feuillet_id, lien), pts in feuillet_points.items():
+        print(f'Traitement feuillet {feuillet_id} ({len(pts)} points)')
+        try:
+            lons = [p['lon'] for p in pts]
+            lats = [p['lat'] for p in pts]
+            bbox = box(min(lons) - 0.01, min(lats) - 0.01,
+                       max(lons) + 0.01, max(lats) + 0.01)
+            gdf = _download_and_clip(lien, bbox)
+            if gdf.empty:
+                skipped += len(pts)
                 continue
 
-            props = _eco_attrs_at(float(lat), float(lon))
-            if not props:
-                skipped += 1
-                continue
+            for pt in pts:
+                pt_geom = Point(pt['lon'], pt['lat'])
+                match = gdf[gdf.contains(pt_geom)]
+                if match.empty:
+                    skipped += 1
+                    continue
+                row = match.iloc[0]
 
-            drain_raw = props.get('cl_drai')
-            try:
-                drain = int(drain_raw) if drain_raw is not None else -1
-            except (ValueError, TypeError):
-                drain = -1
+                drain_raw = row.get('cl_drai')
+                try:
+                    drain = int(drain_raw) if drain_raw is not None else -1
+                except (ValueError, TypeError):
+                    drain = -1
 
-            ess = str(props.get('gr_ess') or '').upper()
-            type_eco = str(props.get('type_eco') or '')
-            eco = type_eco[:2].upper() if len(type_eco) >= 2 else ''
+                ess = str(row.get('gr_ess') or '').upper()
+                type_eco = str(row.get('type_eco') or '')
+                eco = type_eco[:2].upper() if len(type_eco) >= 2 else ''
 
-            updates_batch['total'] = updates_batch.get('total', 0) + 1
-            if drain >= 0:
-                updates_batch['drain_sum'] = updates_batch.get('drain_sum', 0) + drain
-                updates_batch['drain_count'] = updates_batch.get('drain_count', 0) + 1
-            if ess:
-                key = f'ess_counts.{ess}'
-                updates_batch[key] = updates_batch.get(key, 0) + 1
-            if eco:
-                key = f'eco_counts.{eco}'
-                updates_batch[key] = updates_batch.get(key, 0) + 1
-
-            total += 1
-            print(f'  [{total}] uid={uid} drain={drain} ess={ess} eco={eco}')
+                updates_batch['total'] = updates_batch.get('total', 0) + 1
+                if drain >= 0:
+                    updates_batch['drain_sum'] = updates_batch.get('drain_sum', 0) + drain
+                    updates_batch['drain_count'] = updates_batch.get('drain_count', 0) + 1
+                if ess:
+                    updates_batch[f'ess_counts.{ess}'] = updates_batch.get(f'ess_counts.{ess}', 0) + 1
+                if eco:
+                    updates_batch[f'eco_counts.{eco}'] = updates_batch.get(f'eco_counts.{eco}', 0) + 1
+                total += 1
+                print(f'  [{total}] drain={drain} ess={ess} eco={eco}')
+        except Exception as e:
+            print(f'Erreur feuillet {feuillet_id}: {e}')
+            skipped += len(pts)
 
     if updates_batch:
         # Reconstruct nested structure from dot-notation keys
