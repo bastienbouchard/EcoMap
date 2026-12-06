@@ -208,7 +208,7 @@ def tile_proxy(req: https_fn.Request) -> https_fn.Response:
 
 
 def _generate_gift_code() -> str:
-    chars = string.ascii_uppercase + string.digits
+    chars = ''.join(c for c in string.ascii_uppercase + string.digits if c not in 'IOL01')
     part1 = ''.join(secrets.choice(chars) for _ in range(4))
     part2 = ''.join(secrets.choice(chars) for _ in range(4))
     return f"ORIGNAL-{part1}-{part2}"

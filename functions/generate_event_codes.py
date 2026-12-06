@@ -15,7 +15,7 @@ from firebase_admin import credentials, firestore
 
 
 def generate_code(prefix: str = "TRH2027") -> str:
-    chars = string.ascii_uppercase + string.digits
+    chars = ''.join(c for c in string.ascii_uppercase + string.digits if c not in 'IOL01')
     part1 = ''.join(secrets.choice(chars) for _ in range(4))
     part2 = ''.join(secrets.choice(chars) for _ in range(4))
     return f"{prefix}-{part1}-{part2}"
