@@ -559,3 +559,73 @@ def migrate_souille_signature(req: https_fn.Request) -> https_fn.Response:
         json.dumps({'migrated': total, 'skipped': skipped, 'debug': debug}),
         status=200, mimetype='application/json'
     )
+
+
+@https_fn.on_request(
+    timeout_sec=30,
+    memory=MemoryOption.MB_256,
+    region='northamerica-northeast1',
+    cors=CorsOptions(cors_origins="*", cors_methods=["POST", "OPTIONS"]),
+)
+def activate_gift_code(req: https_fn.Request) -> https_fn.Response:
+    """Valide un code cadeau et active la version PRO pour le compte correspondant."""
+    if req.method == 'OPTIONS':
+        return https_fn.Response('', status=204)
+    if req.method != 'POST':
+        return https_fn.Response('Method not allowed', status=405)
+
+    try:
+        body = req.get_json(silent=True) or {}
+        code = (body.get('code') or '').strip().upper()
+        email = (body.get('email') or '').strip().lower()
+    except Exception:
+        return https_fn.Response(json.dumps({'error': 'Requête invalide'}),
+                                 status=400, mimetype='application/json')
+
+    if not code or not email:
+        return https_fn.Response(json.dumps({'error': 'Code et courriel requis'}),
+                                 status=400, mimetype='application/json')
+
+    db = admin_firestore.client()
+
+    # 1. Vérifier que le code existe et n'est pas déjà utilisé
+    results = db.collection('gift_codes').where('code', '==', code).limit(1).get()
+    if not results:
+        return https_fn.Response(json.dumps({'error': 'Code invalide'}),
+                                 status=400, mimetype='application/json')
+
+    code_doc = results[0]
+    code_data = code_doc.to_dict()
+    if code_data.get('used'):
+        return https_fn.Response(json.dumps({'error': 'Ce code a déjà été utilisé'}),
+                                 status=400, mimetype='application/json')
+
+    # 2. Trouver l'utilisateur par courriel
+    from firebase_admin import auth as admin_auth
+    try:
+        user = admin_auth.get_user_by_email(email)
+    except admin_auth.UserNotFoundError:
+        return https_fn.Response(json.dumps({'error': 'Aucun compte trouvé pour ce courriel — créez votre compte dans l\'app d\'abord'}),
+                                 status=404, mimetype='application/json')
+    except Exception as e:
+        return https_fn.Response(json.dumps({'error': f'Erreur: {e}'}),
+                                 status=500, mimetype='application/json')
+
+    uid = user.uid
+
+    # 3. Activer le PRO
+    db.collection('users').document(uid).set({'premium': True}, merge=True)
+
+    # 4. Marquer le code comme utilisé
+    code_doc.reference.update({
+        'used': True,
+        'used_by': email,
+        'used_uid': uid,
+        'used_at': admin_firestore.SERVER_TIMESTAMP,
+    })
+
+    print(f'Code {code} activé pour {email} (uid={uid})')
+    return https_fn.Response(
+        json.dumps({'success': True, 'message': 'OrignalScan Pro activé avec succès !'}),
+        status=200, mimetype='application/json'
+    )
