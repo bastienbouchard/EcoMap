@@ -331,7 +331,8 @@ class _CachedTileImageProvider extends ImageProvider<_CachedTileImageProvider> {
     required this.y,
   });
 
-  static final _sem = _Semaphore(6);
+  static final _sem = _Semaphore(10);
+  static final _client = http.Client();
 
   static Future<ui.Codec> _emptyCodec() async {
     final bytes = Uint8List(4); // 1×1 pixel RGBA transparent
@@ -371,15 +372,10 @@ class _CachedTileImageProvider extends ImageProvider<_CachedTileImageProvider> {
       await _sem.acquire();
       Uint8List? tileData;
       try {
-        final client = http.Client();
-        try {
-          final timeout = isMern ? const Duration(seconds: 4) : const Duration(seconds: 6);
-          final resp = await client.get(Uri.parse(url)).timeout(timeout);
-          if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
-            tileData = resp.bodyBytes;
-          }
-        } finally {
-          client.close();
+        final timeout = isMern ? const Duration(seconds: 4) : const Duration(seconds: 6);
+        final resp = await _client.get(Uri.parse(url)).timeout(timeout);
+        if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
+          tileData = resp.bodyBytes;
         }
       } finally {
         _sem.release();
