@@ -8,7 +8,7 @@ import '../services/satellite_cache_service.dart';
 const _lidarTwiUrl =
     'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?SERVICE=WMS&VERSION=1.3.0'
     '&REQUEST=GetMap&LAYERS=lidar_twi&CRS=EPSG:4326&BBOX={bbox}'
-    '&WIDTH=256&HEIGHT=256&FORMAT=image/png&TRANSPARENT=true';
+    '&WIDTH=256&HEIGHT=256&FORMAT=image/png&STYLES=&TRANSPARENT=false';
 
 class TerritoireDownloadPage extends StatefulWidget {
   final LatLng initialCenter;
