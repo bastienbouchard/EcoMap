@@ -5,6 +5,15 @@ import 'package:latlong2/latlong.dart' hide Path;
 import '../services/territoire_service.dart';
 import '../services/satellite_cache_service.dart';
 
+const _lidarTwiUrl =
+    'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?SERVICE=WMS&VERSION=1.3.0'
+    '&REQUEST=GetMap&LAYERS=lidar_twi&CRS=EPSG:4326&BBOX={bbox}'
+    '&WIDTH=256&HEIGHT=256&FORMAT=image/png&TRANSPARENT=true';
+const _lidarHydroUrl =
+    'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?SERVICE=WMS&VERSION=1.3.0'
+    '&REQUEST=GetMap&LAYERS=hydrolidar_lits&CRS=EPSG:4326&BBOX={bbox}'
+    '&WIDTH=256&HEIGHT=256&FORMAT=image/png&TRANSPARENT=true';
+
 class TerritoireDownloadPage extends StatefulWidget {
   final LatLng initialCenter;
   final double initialZoom;
@@ -37,6 +46,7 @@ class _TerritoireDownloadPageState extends State<TerritoireDownloadPage> {
   bool _selEco = true; // obligatoire
   bool _selSat = true;
   bool _selTopo = true;
+  bool _selLidar = false;
 
   // Progression
   bool _downloading = false;
@@ -51,7 +61,7 @@ class _TerritoireDownloadPageState extends State<TerritoireDownloadPage> {
   @override
   void initState() {
     super.initState();
-    if (widget.ecoOnly) { _selSat = false; _selTopo = false; }
+    if (widget.ecoOnly) { _selSat = false; _selTopo = false; _selLidar = false; }
     _loadZones();
   }
 
@@ -181,6 +191,31 @@ class _TerritoireDownloadPageState extends State<TerritoireDownloadPage> {
               },
             );
           } catch (_) {}
+        }
+      }
+
+      // 3. LiDAR (WMS EPSG:4326)
+      if (_selLidar) {
+        final lidarSources = [
+          {'label': 'LiDAR TWI',   'url': _lidarTwiUrl},
+          {'label': 'LiDAR Hydro', 'url': _lidarHydroUrl},
+        ];
+        final lidarCount = SatelliteCacheService.estimateWmsTileCount4326(minLat, minLon, maxLat, maxLon);
+        if (lidarCount <= 5000) {
+          for (int i = 0; i < lidarSources.length; i++) {
+            final src = lidarSources[i];
+            if (mounted) setState(() { _progress = 0; _status = '${src['label']} (${i + 1}/${lidarSources.length})…'; });
+            try {
+              await SatelliteCacheService.downloadWmsTiles4326(
+                urlTemplate: src['url']!,
+                minLat: minLat, minLon: minLon,
+                maxLat: maxLat, maxLon: maxLon,
+                onProgress: (done, total, s) {
+                  if (mounted) setState(() { _progress = total > 0 ? done / total : null; _status = '${src['label']} · $s'; });
+                },
+              );
+            } catch (_) {}
+          }
         }
       }
 
@@ -327,6 +362,7 @@ class _TerritoireDownloadPageState extends State<TerritoireDownloadPage> {
               _chip('🌿 Carte éco', true, null, subtitle: 'obligatoire'),
               if (!widget.ecoOnly) _chip('🛰️ Photos satellite', _selSat, (v) => setState(() => _selSat = v), subtitle: 'vue aérienne'),
               if (!widget.ecoOnly) _chip('⛰️ Relief et sentiers', _selTopo, (v) => setState(() => _selTopo = v), subtitle: 'topographie'),
+              if (!widget.ecoOnly) _chip('💧 LiDAR souilles', _selLidar, (v) => setState(() => _selLidar = v), subtitle: 'zoom 10–13'),
             ]),
             const SizedBox(height: 12),
             _downloading
