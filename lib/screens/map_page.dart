@@ -4091,6 +4091,10 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
                   });
                 }
               }
+              return const ColoredBox(color: Color(0xFF111111));
+            }
+            if (tile.loadFinishedAt == null) {
+              return const ColoredBox(color: Color(0xFF111111));
             }
             return child;
           },

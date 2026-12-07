@@ -206,11 +206,12 @@ class TerritoireService {
     }
 
     if (allFeatures.isEmpty) {
+      final errDetail = errors.isNotEmpty ? '\nDétail: ${errors.join('; ')}' : '';
       throw Exception(
         'Aucune donnée écoforestière dans ce secteur.\n'
         'Tuiles: $tilesOk OK, $tiles404 absentes, $tilesErr erreurs. '
         'Polygones parsés: $totalParsed, dans la zone: 0.\n'
-        'Essaie de dézoomer ou de te déplacer vers une zone plus forestière.',
+        'Essaie de dézoomer ou de te déplacer vers une zone plus forestière.$errDetail',
       );
     }
 
