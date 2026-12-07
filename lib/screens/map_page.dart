@@ -4063,8 +4063,8 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
           userAgentPackageName: 'com.bastienbouchard.ecomap',
           maxNativeZoom: _isOnline ? 19 : 17,
           maxZoom: 22,
-          keepBuffer: 6,
-          panBuffer: 3,
+          keepBuffer: 8,
+          panBuffer: 6,
           tileProvider: _satelliteTileProvider,
           tileBuilder: (context, child, tile) {
             if (tile.loadError) {
