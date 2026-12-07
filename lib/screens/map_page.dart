@@ -135,7 +135,6 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
   bool _cadastreLoading = false;
   bool _showTWI = false;
   double _twiOpacity = 0.6;
-  bool _showHydroLidar = false;
 
   List<_PdfLayerData> _pdfLayers = [];
 
@@ -1687,14 +1686,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?SERVICE=WMS&VERSION=1.3.0'
       '&REQUEST=GetMap&LAYERS=lidar_twi&CRS=EPSG:4326&BBOX={bbox}'
       '&WIDTH=256&HEIGHT=256&FORMAT=image/png&STYLES=&TRANSPARENT=false';
-  static const _lidarHydroUrl =
-      'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?SERVICE=WMS&VERSION=1.3.0'
-      '&REQUEST=GetMap&LAYERS=hydrolidar_lits&CRS=EPSG:4326&BBOX={bbox}'
-      '&WIDTH=256&HEIGHT=256&FORMAT=image/png&STYLES=&TRANSPARENT=true';
 
-  /// Récupère les images LiDAR (TWI + hydro) pour les bounds donnés.
-  /// En ligne : WMS GetMap 512×512. Hors-ligne : assemblage de tuiles cachées.
-  /// Retourne null si les données ne sont pas disponibles.
   Future<Map<String, dynamic>?> _fetchLidarData(LatLngBounds b) async {
     if (!SatelliteCacheService.isOnline) {
       final zoom = _mapController.camera.zoom.round().clamp(10, 13);
@@ -1704,17 +1696,8 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         zoom: zoom,
       );
       if (twiStitch == null) return null;
-      Map<String, dynamic>? hydroStitch;
-      try {
-        hydroStitch = await SatelliteCacheService.stitchWmsTiles4326(
-          urlTemplate: _lidarHydroUrl,
-          minLat: b.south, maxLat: b.north, minLon: b.west, maxLon: b.east,
-          zoom: zoom,
-        );
-      } catch (_) {}
       return {
         'twiBytes': twiStitch['bytes'],
-        'hydroBytes': hydroStitch?['bytes'],
         'width': twiStitch['width'],
         'height': twiStitch['height'],
         'minLat': twiStitch['minLat'],
@@ -1724,44 +1707,26 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       };
     }
 
-    // Online : GetMap 512×512
     const base = 'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?'
         'SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap'
         '&WIDTH=512&HEIGHT=512&CRS=EPSG:4326&FORMAT=image/png';
     final bbox = '${b.south},${b.west},${b.north},${b.east}';
-    final resps = await Future.wait([
-      http.get(Uri.parse('$base&LAYERS=lidar_twi&BBOX=$bbox&TRANSPARENT=false'))
-          .timeout(const Duration(seconds: 20)),
-      http.get(Uri.parse('$base&LAYERS=hydrolidar_lits&BBOX=$bbox&TRANSPARENT=true'))
-          .timeout(const Duration(seconds: 20)),
-    ]);
-    final twiResp = resps[0];
-    final hydroResp = resps[1];
+    final twiResp = await http.get(
+      Uri.parse('$base&LAYERS=lidar_twi&BBOX=$bbox&TRANSPARENT=false'),
+    ).timeout(const Duration(seconds: 20));
     if (twiResp.statusCode != 200) return null;
     if (!(twiResp.headers['content-type'] ?? '').contains('image')) return null;
 
     final twiCodec = await ui.instantiateImageCodec(twiResp.bodyBytes);
     final twiFrame = await twiCodec.getNextFrame();
     final twiImg = twiFrame.image;
-    final imgW = twiImg.width;
-    final imgH = twiImg.height;
     final twiBytes = (await twiImg.toByteData(format: ui.ImageByteFormat.rawRgba))!
         .buffer.asUint8List();
+    final imgW = twiImg.width;
+    final imgH = twiImg.height;
     twiImg.dispose();
-
-    Uint8List? hydroBytes;
-    if (hydroResp.statusCode == 200 &&
-        (hydroResp.headers['content-type'] ?? '').contains('image')) {
-      final hCodec = await ui.instantiateImageCodec(hydroResp.bodyBytes);
-      final hFrame = await hCodec.getNextFrame();
-      final hImg = hFrame.image;
-      hydroBytes = (await hImg.toByteData(format: ui.ImageByteFormat.rawRgba))!
-          .buffer.asUint8List();
-      hImg.dispose();
-    }
     return {
       'twiBytes': twiBytes,
-      'hydroBytes': hydroBytes,
       'width': imgW,
       'height': imgH,
       'minLat': b.south,
@@ -1806,7 +1771,6 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       final minDistFactor = zoom >= 14 ? 10 : zoom >= 12 ? 7 : 5;
       final spots = await compute(_analyzeTWIPixels, {
         'bytes': lidar['twiBytes'],
-        'hydroBytes': lidar['hydroBytes'],
         'width': lidar['width'],
         'height': lidar['height'],
         'minLat': lidar['minLat'],
@@ -1853,7 +1817,6 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       final minDistFactor = zoom >= 14 ? 10 : zoom >= 12 ? 7 : 5;
       final spots = await compute(_analyzeTWIPixels, {
         'bytes': lidar['twiBytes'],
-        'hydroBytes': lidar['hydroBytes'],
         'width': lidar['width'],
         'height': lidar['height'],
         'minLat': lidar['minLat'],
@@ -4116,17 +4079,6 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
               userAgentPackageName: 'com.bastienbouchard.ecomap',
             ),
           ),
-        if (_showHydroLidar)
-          TileLayer(
-            wmsOptions: WMSTileLayerOptions(
-              baseUrl: 'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?',
-              layers: const ['hydrolidar_lits'],
-              format: 'image/png',
-              transparent: true,
-              version: '1.3.0',
-            ),
-            userAgentPackageName: 'com.bastienbouchard.ecomap',
-          ),
         for (final pdfLayer in _pdfLayers)
           if (pdfLayer.visible)
             OverlayImageLayer(
@@ -5976,11 +5928,6 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
               },
               onSlider: (v) => setState(() => _twiOpacity = v),
             ),
-            _layerToggle('Lits d\'écoulement (LiDAR)', Icons.water_rounded,
-                _showHydroLidar, () {
-                  if (!_showHydroLidar && !_requirePremium()) return;
-                  setState(() { _showHydroLidar = !_showHydroLidar; _showLayerPanel = false; });
-                }),
             _layerToggle(
               'Chemins forestiers', Icons.route_rounded,
               _showRoads, () {
@@ -7198,7 +7145,6 @@ int _clusterSize(int sx, int sy, int w, int h, Uint8List bytes, int threshold, S
 
 List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
   final bytes = args['bytes'] as Uint8List;
-  final hydroBytes = args['hydroBytes'] as Uint8List?;
   final w = args['width'] as int;
   final h = args['height'] as int;
   final minLat = args['minLat'] as double;
@@ -7222,12 +7168,6 @@ List<List<double>> _analyzeTWIPixels(Map<String, dynamic> args) {
       if (a < 64) continue;
       final r = bytes[idx]; final g = bytes[idx + 1]; final b = bytes[idx + 2];
       if (r > 240 && g > 240 && b > 240) continue;
-
-      // Exclure les pixels sur un cours d'eau cartographié (hydrolidar_lits)
-      if (hydroBytes != null) {
-        final ha = hydroBytes[idx + 3];
-        if (ha > 32) continue; // pixel présent dans la couche hydro → cours d'eau
-      }
 
       final score = b - ((r + g) >> 1);
       if (score > twiThreshold) scored.add((x, y, score));
