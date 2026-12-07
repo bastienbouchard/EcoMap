@@ -5796,8 +5796,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       if (sel['topo'] == true) {'label': 'Relief topographique', 'url': 'https://tile.opentopomap.org/{z}/{x}/{y}.png'},
     ];
     final lidarSources = <Map<String, String>>[
-      if (sel['lidar'] == true) {'label': 'LiDAR TWI',   'url': _lidarTwiUrl},
-      if (sel['lidar'] == true) {'label': 'LiDAR Hydro', 'url': _lidarHydroUrl},
+      if (sel['lidar'] == true) {'label': 'LiDAR TWI', 'url': _lidarTwiUrl},
     ];
 
     try {

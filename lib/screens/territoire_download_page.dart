@@ -9,10 +9,6 @@ const _lidarTwiUrl =
     'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?SERVICE=WMS&VERSION=1.3.0'
     '&REQUEST=GetMap&LAYERS=lidar_twi&CRS=EPSG:4326&BBOX={bbox}'
     '&WIDTH=256&HEIGHT=256&FORMAT=image/png&TRANSPARENT=true';
-const _lidarHydroUrl =
-    'https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi?SERVICE=WMS&VERSION=1.3.0'
-    '&REQUEST=GetMap&LAYERS=hydrolidar_lits&CRS=EPSG:4326&BBOX={bbox}'
-    '&WIDTH=256&HEIGHT=256&FORMAT=image/png&TRANSPARENT=true';
 
 class TerritoireDownloadPage extends StatefulWidget {
   final LatLng initialCenter;
@@ -197,8 +193,7 @@ class _TerritoireDownloadPageState extends State<TerritoireDownloadPage> {
       // 3. LiDAR (WMS EPSG:4326)
       if (_selLidar) {
         final lidarSources = [
-          {'label': 'LiDAR TWI',   'url': _lidarTwiUrl},
-          {'label': 'LiDAR Hydro', 'url': _lidarHydroUrl},
+          {'label': 'LiDAR TWI', 'url': _lidarTwiUrl},
         ];
         final lidarCount = SatelliteCacheService.estimateWmsTileCount4326(minLat, minLon, maxLat, maxLon);
         if (lidarCount <= 5000) {
