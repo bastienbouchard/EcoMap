@@ -4057,7 +4057,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
                           : _satSource == 'topo'
                               ? 'https://tile.opentopomap.org/{z}/{x}/{y}.png'
                               : 'https://api.mapbox.com/styles/v1/mapbox/satellite-v9/tiles/{z}/{x}/{y}?access_token=$_mapboxToken')
-              : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+              : 'https://tile.thunderforest.com/outdoors/{z}/{x}/{y}.png?apikey=d88913576420453eba7e0fce922c0c08',
           userAgentPackageName: 'com.bastienbouchard.ecomap',
           maxNativeZoom: _isOnline ? 19 : 17,
           maxZoom: 22,
