@@ -4044,7 +4044,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         },
       ),
       children: [
-        const ColoredBox(color: Color(0xFF111111)),
+        const SizedBox.expand(child: ColoredBox(color: Color(0xFF111111))),
         TileLayer(
           key: ValueKey('$_satellite-$_satSource-${_isOnline ? 1 : 0}'),
           urlTemplate: _satellite

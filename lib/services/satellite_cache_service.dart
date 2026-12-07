@@ -389,12 +389,11 @@ class _CachedTileImageProvider extends ImageProvider<_CachedTileImageProvider> {
         final buffer = await ui.ImmutableBuffer.fromUint8List(tileData);
         return decode(buffer);
       }
-      // Tuile MRNF manquante → erreur pour déclencher le fallback ESRI
-      if (isMern) throw Exception('MRNF tile unavailable');
+      // Tuile manquante en ligne → erreur pour déclencher le fallback
+      throw Exception('Tile unavailable');
     } catch (_) {
-      if (isMern) rethrow;
+      rethrow;
     }
-    return _emptyCodec();
   }
 
   @override
