@@ -241,6 +241,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
 
   bool _showSouilles = false;
   bool _loadingSouilles = false;
+  bool _refreshingSouilles = false;
   List<Map<String, dynamic>> _souilleSpots = [];
 
   // ── Tracé GPS ──
@@ -1807,6 +1808,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
 
   Future<void> _refreshSouilles() async {
     if (!_showSouilles) return;
+    if (mounted) setState(() => _refreshingSouilles = true);
     try {
       final b = _mapController.camera.visibleBounds;
       final lidar = await _fetchLidarData(b);
@@ -1829,11 +1831,16 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         'minDistFactor': minDistFactor,
       });
       if (!mounted || !_showSouilles) return;
-      setState(() => _souilleSpots = spots.map((s) => {
-        'lat': s[0], 'lon': s[1],
-        'score': (s[2] * 100).round().clamp(0, 100),
-      }).toList());
-    } catch (_) {}
+      setState(() {
+        _souilleSpots = spots.map((s) => {
+          'lat': s[0], 'lon': s[1],
+          'score': (s[2] * 100).round().clamp(0, 100),
+        }).toList();
+        _refreshingSouilles = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _refreshingSouilles = false);
+    }
   }
 
   Future<void> _refreshPinchPoints() async {
@@ -3834,6 +3841,15 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
           if (_selectedCadastreLot != null) _buildSelectedLotPanel(),
           _buildActionPanel(),
           _buildNavPanel(),
+          if (_refreshingSouilles)
+            Positioned(
+              top: 0, left: 0, right: 0,
+              child: LinearProgressIndicator(
+                minHeight: 3,
+                backgroundColor: Colors.transparent,
+                valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF29B6F6)),
+              ),
+            ),
           if (!_isOnline && _showOfflineBanner) _buildOfflineBanner(),
           if (_isOnline && _territoireCheckDone && _polygonsCache.isEmpty && _showDownloadTip) _buildDownloadTip(),
           if (_measuringMode) Positioned(
