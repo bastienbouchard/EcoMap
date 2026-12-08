@@ -34,6 +34,7 @@ import '../services/territoire_service.dart';
 import '../services/satellite_cache_service.dart';
 import '../services/road_service.dart';
 import 'aide_page.dart';
+import '../widgets/coach_mark_overlay.dart';
 import '../widgets/hotspot_detail_sheet.dart';
 import '../widgets/map_controls.dart';
 import '../widgets/scale_bar.dart';
@@ -244,6 +245,8 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
   bool _refreshingSouilles = false;
   List<Map<String, dynamic>> _souilleSpots = [];
 
+  bool _showCoach = false;
+
   // ── Tracé GPS ──
   bool _recording = false;
   List<LatLng> _trackPoints = [];
@@ -335,6 +338,11 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     requestPersistentStorage();
     SharedPreferences.getInstance().then((p) {
       if (mounted) setState(() => _useImperial = p.getBool('use_imperial') ?? false);
+    });
+    Future.delayed(const Duration(milliseconds: 800), () async {
+      if (!mounted) return;
+      final show = await CoachMarkOverlay.shouldShow();
+      if (mounted && show) setState(() => _showCoach = true);
     });
   }
 
@@ -3848,6 +3856,12 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
                 minHeight: 3,
                 backgroundColor: Colors.transparent,
                 valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF29B6F6)),
+              ),
+            ),
+          if (_showCoach)
+            Positioned.fill(
+              child: CoachMarkOverlay(
+                onDone: () => setState(() => _showCoach = false),
               ),
             ),
           if (!_isOnline && _showOfflineBanner) _buildOfflineBanner(),
