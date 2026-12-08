@@ -3851,10 +3851,11 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
           _buildNavPanel(),
           if (_refreshingSouilles)
             Positioned(
-              top: 0, left: 0, right: 0,
+              top: MediaQuery.of(context).padding.top,
+              left: 0, right: 0,
               child: LinearProgressIndicator(
-                minHeight: 3,
-                backgroundColor: Colors.transparent,
+                minHeight: 4,
+                backgroundColor: Colors.black26,
                 valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF29B6F6)),
               ),
             ),
