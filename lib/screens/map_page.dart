@@ -1767,7 +1767,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       _cachedSouilleSignature = _souilleSignature(ecoFeatures, globalSig: _cachedGlobalSig);
       final signature = _cachedSouilleSignature;
       final zoom = _mapController.camera.zoom;
-      final maxResults = zoom >= 15 ? 15 : zoom >= 13 ? 10 : zoom >= 11 ? 7 : 5;
+      final maxResults = 5;
       final minDistFactor = zoom >= 14 ? 10 : zoom >= 12 ? 7 : 5;
       final spots = await compute(_analyzeTWIPixels, {
         'bytes': lidar['twiBytes'],
@@ -1813,7 +1813,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       if (lidar == null) return;
       final ecoFeatures = (geoJson['features'] as List?) ?? [];
       final zoom = _mapController.camera.zoom;
-      final maxResults = zoom >= 15 ? 15 : zoom >= 13 ? 10 : zoom >= 11 ? 7 : 5;
+      const maxResults = 5;
       final minDistFactor = zoom >= 14 ? 10 : zoom >= 12 ? 7 : 5;
       final spots = await compute(_analyzeTWIPixels, {
         'bytes': lidar['twiBytes'],
