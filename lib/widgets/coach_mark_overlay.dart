@@ -50,7 +50,7 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
       color: Color(0xFFFF6B35),
       title: 'Zones chaudes (Hotspots)',
       desc:
-          'L\'IA analyse la carte écoforestière et identifie les secteurs les plus favorables à l\'orignal selon le couvert et la strate végétale.',
+          'L\'algorithme analyse la carte écoforestière et identifie les secteurs les plus favorables à l\'orignal selon le couvert et la strate végétale.',
       spot: Alignment(0.88, -0.1),
     ),
     _Step(
@@ -66,7 +66,7 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
       color: Color(0xFFFF6B35),
       title: 'Salines',
       desc:
-          'L\'algorithme analyse le terrain et identifie les meilleurs endroits pour installer une saline — en bordure de couvert forestier, près des zones de broutage et à l\'abri des vents dominants.',
+          'L\'algorithme analyse le terrain et identifie les meilleurs endroits pour installer une saline — en bordure de couvert forestier, près des zones de broutage.',
       spot: Alignment(0.88, 0.22),
     ),
     _Step(
@@ -74,7 +74,7 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
       color: Color(0xFF29B6F6),
       title: 'Souilles LiDAR',
       desc:
-          'Utilise les données LiDAR du gouvernement du Québec pour détecter les zones humides où l\'orignal se vautre. Fonctionne aussi hors réseau si tu as téléchargé ton territoire.',
+          'Utilise les données LiDAR du gouvernement du Québec pour détecter les zones humides où l\'orignal s\'installe en période de rut. Fonctionne aussi hors réseau si tu as téléchargé ton territoire.',
       spot: Alignment(0.88, 0.38),
     ),
     _Step(
@@ -82,7 +82,7 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
       color: Color(0xFFFF6B35),
       title: 'Parcours de chasse',
       desc:
-          'Planifie ton trajet à l\'avance et charge-le sur la carte pour le suivre sur le terrain.',
+          'Planifie ton trajet à l\'avance en tenant compte du vent et charge-le sur la carte pour le suivre sur le terrain.',
       spot: Alignment(0.88, 0.53),
     ),
     _Step(
@@ -98,7 +98,7 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
       color: Colors.white,
       title: 'Zone hors réseau',
       desc:
-          'Télécharge la carte satellite, écoforestière et les données LiDAR de ton territoire. Tout fonctionne ensuite sans connexion, même au fond du bois.',
+          'Télécharge la carte satellite, écoforestière et les données LiDAR de ton territoire. Tout fonctionne ensuite sans connexion.',
       spot: Alignment(0.75, -0.65),
     ),
   ];
