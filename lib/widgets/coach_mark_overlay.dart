@@ -66,7 +66,7 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
       color: Color(0xFFFF6B35),
       title: 'Salines',
       desc:
-          'Localise les sources de sel naturelles et les blocs minéraux à proximité de ton territoire de chasse.',
+          'L\'algorithme analyse le terrain et identifie les meilleurs endroits pour installer une saline — en bordure de couvert forestier, près des zones de broutage et à l\'abri des vents dominants.',
       spot: Alignment(0.88, 0.22),
     ),
     _Step(
