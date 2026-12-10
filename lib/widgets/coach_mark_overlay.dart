@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -36,12 +35,10 @@ class CoachMarkOverlay extends StatefulWidget {
 }
 
 class _CoachMarkOverlayState extends State<CoachMarkOverlay>
-    with TickerProviderStateMixin {
+    with SingleTickerProviderStateMixin {
   int _step = 0;
   late AnimationController _fadeCtrl;
-  late AnimationController _bounceCtrl;
   late Animation<double> _fade;
-  late Animation<double> _bounce;
 
   static const _steps = [
     _Step(
@@ -124,18 +121,12 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
     _fadeCtrl = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 300));
     _fade = CurvedAnimation(parent: _fadeCtrl, curve: Curves.easeInOut);
-    _bounceCtrl = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 600));
-    _bounce = Tween<double>(begin: 0, end: 1).animate(
-        CurvedAnimation(parent: _bounceCtrl, curve: Curves.easeInOut));
-    _bounceCtrl.repeat(reverse: true);
     _fadeCtrl.forward();
   }
 
   @override
   void dispose() {
     _fadeCtrl.dispose();
-    _bounceCtrl.dispose();
     super.dispose();
   }
 
@@ -174,21 +165,6 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
               radius: 44.0,
             ),
           ),
-          // Flèche animée vers le bouton
-          if (step.spot != null)
-            AnimatedBuilder(
-              animation: _bounce,
-              builder: (_, __) => CustomPaint(
-                size: size,
-                painter: _ArrowPainter(
-                  spot: step.spot!,
-                  screenSize: size,
-                  bounce: _bounce.value,
-                  color: step.color,
-                  spotRadius: 44.0,
-                ),
-              ),
-            ),
           // Absorbe les taps pour avancer
           Positioned.fill(
             child: GestureDetector(
@@ -420,112 +396,3 @@ class _SpotlightPainter extends CustomPainter {
       old.spot != spot || old.radius != radius;
 }
 
-// ── Peintre : flèche animée de la carte vers le bouton ───────────────────────
-
-class _ArrowPainter extends CustomPainter {
-  final Alignment spot;
-  final Size screenSize;
-  final double bounce; // 0..1
-  final Color color;
-  final double spotRadius;
-
-  const _ArrowPainter({
-    required this.spot,
-    required this.screenSize,
-    required this.bounce,
-    required this.color,
-    required this.spotRadius,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    // Position du spotlight (cible)
-    final tx = (spot.x * 0.5 + 0.5) * size.width;
-    final ty = (spot.y * 0.5 + 0.5) * size.height;
-
-    // La carte est en bas (~80% de la hauteur) ; on part d'un point
-    // au-dessus de la carte, côté droit
-    final cardBottom = size.height * 0.72;
-    final sx = size.width * 0.72;
-    final sy = cardBottom - 20;
-
-    // Direction vers la cible
-    final dx = tx - sx;
-    final dy = ty - sy;
-    final dist = math.sqrt(dx * dx + dy * dy);
-    if (dist < 1) return;
-    final nx = dx / dist;
-    final ny = dy / dist;
-
-    // Point de départ (bord de la carte) et d'arrivée (bord du spotlight)
-    final startX = sx;
-    final startY = sy;
-    final endX = tx - nx * (spotRadius + 18);
-    final endY = ty - ny * (spotRadius + 18);
-
-    // Offset de rebond : la flèche avance/recule de 10px dans la direction cible
-    final bOffset = bounce * 10.0;
-    final animEndX = endX + nx * bOffset;
-    final animEndY = endY + ny * bOffset;
-
-    final paint = Paint()
-      ..color = color.withOpacity(0.85)
-      ..strokeWidth = 2.5
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    // Ligne en pointillés (segments)
-    final totalDist =
-        math.sqrt((animEndX - startX) * (animEndX - startX) +
-            (animEndY - startY) * (animEndY - startY));
-    const dashLen = 10.0;
-    const gapLen = 6.0;
-    double drawn = 0;
-    while (drawn < totalDist) {
-      final segEnd = math.min(drawn + dashLen, totalDist);
-      canvas.drawLine(
-        Offset(startX + nx * drawn, startY + ny * drawn),
-        Offset(startX + nx * segEnd, startY + ny * segEnd),
-        paint,
-      );
-      drawn += dashLen + gapLen;
-    }
-
-    // Tête de flèche
-    const arrowSize = 12.0;
-    final angle = math.atan2(ny, nx);
-    final p1 = Offset(
-      animEndX - arrowSize * math.cos(angle - 0.45),
-      animEndY - arrowSize * math.sin(angle - 0.45),
-    );
-    final p2 = Offset(
-      animEndX - arrowSize * math.cos(angle + 0.45),
-      animEndY - arrowSize * math.sin(angle + 0.45),
-    );
-    final arrowPath = Path()
-      ..moveTo(p1.dx, p1.dy)
-      ..lineTo(animEndX, animEndY)
-      ..lineTo(p2.dx, p2.dy);
-
-    canvas.drawPath(
-      arrowPath,
-      Paint()
-        ..color = color.withOpacity(0.85)
-        ..strokeWidth = 2.5
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round,
-    );
-
-    // Cercle pulsant à la pointe
-    canvas.drawCircle(
-      Offset(animEndX, animEndY),
-      4 + bounce * 3,
-      Paint()..color = color.withOpacity(0.6 - bounce * 0.3),
-    );
-  }
-
-  @override
-  bool shouldRepaint(_ArrowPainter old) =>
-      old.bounce != bounce || old.spot != spot;
-}
