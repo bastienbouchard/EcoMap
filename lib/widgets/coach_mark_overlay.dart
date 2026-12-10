@@ -28,7 +28,7 @@ class CoachMarkOverlay extends StatefulWidget {
   static Future<void> reset() async {
     final p = await SharedPreferences.getInstance();
     await p.remove(_prefKey);
-    _pendingShow = true;
+    pendingShow = true;
   }
 
   @override
