@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'onboarding_page.dart';
 import '../services/auth_service.dart';
+import '../widgets/coach_mark_overlay.dart';
 import 'login_page.dart';
 
 class AboutPage extends StatefulWidget {
@@ -182,6 +183,20 @@ class _AboutPageState extends State<AboutPage> {
                     color: Color(0xFFFF6B35), size: 18),
                 label: const Text('Menu info',
                     style: TextStyle(color: Color(0xFFFF6B35), fontSize: 13)),
+              ),
+              const SizedBox(height: 4),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: Color(0xFF29B6F6)),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                ),
+                onPressed: () async {
+                  await CoachMarkOverlay.reset();
+                  if (context.mounted) Navigator.pop(context);
+                },
+                icon: const Icon(Icons.tour_rounded, color: Color(0xFF29B6F6), size: 18),
+                label: const Text('Visite guidée des fonctions',
+                    style: TextStyle(color: Color(0xFF29B6F6), fontSize: 13)),
               ),
               const SizedBox(height: 8),
             ]),

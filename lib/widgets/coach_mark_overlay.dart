@@ -8,7 +8,13 @@ class CoachMarkOverlay extends StatefulWidget {
   final VoidCallback onDone;
   const CoachMarkOverlay({super.key, required this.onDone});
 
+  static bool _pendingShow = false;
+
   static Future<bool> shouldShow() async {
+    if (_pendingShow) {
+      _pendingShow = false;
+      return true;
+    }
     final p = await SharedPreferences.getInstance();
     return !(p.getBool(_prefKey) ?? false);
   }
@@ -16,6 +22,13 @@ class CoachMarkOverlay extends StatefulWidget {
   static Future<void> markDone() async {
     final p = await SharedPreferences.getInstance();
     await p.setBool(_prefKey, true);
+  }
+
+  /// Appelé depuis la page Aide pour relancer la visite guidée.
+  static Future<void> reset() async {
+    final p = await SharedPreferences.getInstance();
+    await p.remove(_prefKey);
+    _pendingShow = true;
   }
 
   @override

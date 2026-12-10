@@ -351,6 +351,21 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (CoachMarkOverlay._pendingShow && !_showCoach) {
+      CoachMarkOverlay._pendingShow = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {
+          _showCoach = true;
+          _showActionPanel = true;
+          _showNavPanel = true;
+        });
+      });
+    }
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       if (_positionStream == null) _initLocation();
