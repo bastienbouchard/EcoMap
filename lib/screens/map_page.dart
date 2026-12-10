@@ -244,6 +244,8 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
   bool _loadingSouilles = false;
   bool _refreshingSouilles = false;
   List<Map<String, dynamic>> _souilleSpots = [];
+  int _souilleGen = 0;
+  int _salineGen = 0;
 
   bool _showCoach = false;
 
@@ -353,8 +355,8 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (CoachMarkOverlay._pendingShow && !_showCoach) {
-      CoachMarkOverlay._pendingShow = false;
+    if (CoachMarkOverlay.pendingShow && !_showCoach) {
+      CoachMarkOverlay.pendingShow = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) setState(() {
           _showCoach = true;
@@ -1580,6 +1582,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
       if (!mounted) return;
       setState(() {
         _salines = result.take(5).toList();
+        _salineGen++;
         _showSalines = true;
         _loadingSalines = false;
       });
@@ -1822,6 +1825,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
           'lon': s[1],
           'score': (s[2] * 100).round().clamp(0, 100),
         }).toList();
+        _souilleGen++;
         _showSouilles = true;
         _loadingSouilles = false;
       });
@@ -1863,6 +1867,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
           'lat': s[0], 'lon': s[1],
           'score': (s[2] * 100).round().clamp(0, 100),
         }).toList();
+        _souilleGen++;
         _refreshingSouilles = false;
       });
     } catch (_) {
@@ -1905,7 +1910,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         'maxResults': 5,
       });
       if (!mounted || !_showSalines) return;
-      setState(() => _salines = result.take(5).toList());
+      setState(() { _salines = result.take(5).toList(); _salineGen++; });
     } catch (_) {}
   }
 
@@ -5285,7 +5290,9 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     return MarkerLayer(
       markers: () {
         final maxScore = _salines.fold<int>(1, (m, s) => max(m, s['score'] as int? ?? 0));
-        return _salines.map((s) {
+        return _salines.asMap().entries.map((e) {
+        final idx = e.key;
+        final s = e.value;
         final pos = LatLng(s['lat'] as double, s['lon'] as double);
         final score = s['score'] as int? ?? 0;
         final fillLevel = (score / maxScore).clamp(0.0, 1.0);
@@ -5293,7 +5300,16 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         return Marker(
           point: pos,
           width: 44, height: 54,
-          child: GestureDetector(
+          child: TweenAnimationBuilder<double>(
+            key: ValueKey('saline-$_salineGen-$idx'),
+            tween: Tween(begin: 0.0, end: 1.0),
+            duration: Duration(milliseconds: 250 + idx * 70),
+            curve: Curves.easeOutBack,
+            builder: (_, v, child) => Transform.scale(
+              scale: v,
+              child: Opacity(opacity: v.clamp(0.0, 1.0), child: child),
+            ),
+            child: GestureDetector(
             onTap: () => showDialog(
               context: context,
               builder: (_) => StatefulBuilder(builder: (ctx, setDlgState) => AlertDialog(
@@ -5384,7 +5400,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
                 ],
               ),
             ),
-          ),
+          )),
         );
       }).toList();
       }(),
@@ -5408,7 +5424,16 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
         return Marker(
           point: pos,
           width: 52, height: 62,
-          child: GestureDetector(
+          child: TweenAnimationBuilder<double>(
+            key: ValueKey('souille-$_souilleGen-$idx'),
+            tween: Tween(begin: 0.0, end: 1.0),
+            duration: Duration(milliseconds: 250 + idx * 70),
+            curve: Curves.easeOutBack,
+            builder: (_, v, child) => Transform.scale(
+              scale: v,
+              child: Opacity(opacity: v.clamp(0.0, 1.0), child: child),
+            ),
+            child: GestureDetector(
             onTap: () => showDialog(
               context: context,
               builder: (_) => StatefulBuilder(builder: (ctx, setDlgState) => AlertDialog(
@@ -5523,6 +5548,7 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
               ],
             ),
           ),
+        ),
         );
       }).toList(),
     );

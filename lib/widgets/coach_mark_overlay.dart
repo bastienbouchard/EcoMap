@@ -8,11 +8,11 @@ class CoachMarkOverlay extends StatefulWidget {
   final VoidCallback onDone;
   const CoachMarkOverlay({super.key, required this.onDone});
 
-  static bool _pendingShow = false;
+  static bool pendingShow = false;
 
   static Future<bool> shouldShow() async {
-    if (_pendingShow) {
-      _pendingShow = false;
+    if (pendingShow) {
+      pendingShow = false;
       return true;
     }
     final p = await SharedPreferences.getInstance();
