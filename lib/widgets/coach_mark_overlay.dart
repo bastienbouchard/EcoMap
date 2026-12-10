@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const _prefKey = 'coach_mark_v1_done';
+const _prefKey = 'coach_mark_v2_done';
 
 class CoachMarkOverlay extends StatefulWidget {
   final VoidCallback onDone;

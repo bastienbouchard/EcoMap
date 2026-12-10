@@ -202,6 +202,26 @@ class _AboutPageState extends State<AboutPage> {
             ]),
           ),
           _card(children: [
+            _title('Nouveautés — v1.0.38'),
+            const SizedBox(height: 10),
+            _newItem(Icons.water_drop_rounded, const Color(0xFF29B6F6),
+                'Souilles LiDAR hors réseau',
+                'La détection fonctionne maintenant sans connexion après téléchargement du territoire.'),
+            _newItem(Icons.tour_rounded, const Color(0xFF29B6F6),
+                'Visite guidée',
+                'Tour interactif des fonctions au premier lancement — accessible ici en tout temps.'),
+            _newItem(Icons.animation, const Color(0xFFFF6B35),
+                'Animation brume au démarrage',
+                'L\'écran d\'accueil affiche maintenant une animation de brume qui se lève.'),
+            _newItem(Icons.location_on, const Color(0xFF66BB6A),
+                'Max 5 souilles à l\'écran',
+                'Seules les 5 meilleures souilles de la zone visible sont affichées.'),
+            _newItem(Icons.vibration, Colors.white70,
+                'Retour haptique',
+                'Vibration légère sur les boutons d\'action pour un meilleur ressenti tactile.'),
+          ]),
+          const SizedBox(height: 12),
+          _card(children: [
             _title('Méthodologie'),
             const SizedBox(height: 8),
             const Text(
@@ -334,6 +354,29 @@ class _AboutPageState extends State<AboutPage> {
       ]),
     );
   }
+
+  Widget _newItem(IconData icon, Color color, String label, String desc) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Container(
+        width: 32, height: 32,
+        decoration: BoxDecoration(
+          color: color.withOpacity(0.12),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Icon(icon, color: color, size: 17),
+      ),
+      const SizedBox(width: 10),
+      Expanded(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label, style: const TextStyle(color: Colors.white,
+              fontSize: 13, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 2),
+          Text(desc, style: const TextStyle(color: Colors.white54, fontSize: 12, height: 1.4)),
+        ]),
+      ),
+    ]),
+  );
 
   Widget _item(String label, String desc) => Padding(
     padding: const EdgeInsets.only(bottom: 8),

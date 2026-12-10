@@ -6765,7 +6765,17 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
                     _navBtn(Icons.info_outline_rounded, 'À propos',
                         () => Navigator.push(context, MaterialPageRoute(
                               builder: (_) => const AboutPage(),
-                            ))),
+                            )).then((_) {
+                          if (!mounted) return;
+                          if (CoachMarkOverlay.pendingShow && !_showCoach) {
+                            CoachMarkOverlay.pendingShow = false;
+                            setState(() {
+                              _showCoach = true;
+                              _showActionPanel = true;
+                              _showNavPanel = true;
+                            });
+                          }
+                        })),
                     const SizedBox(height: 10),
                     _navBtn(Icons.help_outline_rounded, 'Aide',
                         () => Navigator.push(context,
