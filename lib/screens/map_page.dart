@@ -342,7 +342,11 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
     Future.delayed(const Duration(milliseconds: 800), () async {
       if (!mounted) return;
       final show = await CoachMarkOverlay.shouldShow();
-      if (mounted && show) setState(() => _showCoach = true);
+      if (mounted && show) setState(() {
+        _showCoach = true;
+        _showActionPanel = true;
+        _showNavPanel = true;
+      });
     });
   }
 
@@ -3862,7 +3866,11 @@ class _MapPageState extends State<MapPage> with TickerProviderStateMixin, Widget
           if (_showCoach)
             Positioned.fill(
               child: CoachMarkOverlay(
-                onDone: () => setState(() => _showCoach = false),
+                onDone: () => setState(() {
+                  _showCoach = false;
+                  _showActionPanel = false;
+                  _showNavPanel = false;
+                }),
               ),
             ),
           if (!_isOnline && _showOfflineBanner) _buildOfflineBanner(),

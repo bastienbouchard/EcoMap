@@ -23,10 +23,12 @@ class CoachMarkOverlay extends StatefulWidget {
 }
 
 class _CoachMarkOverlayState extends State<CoachMarkOverlay>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   int _step = 0;
-  late AnimationController _ctrl;
+  late AnimationController _fadeCtrl;
+  late AnimationController _bounceCtrl;
   late Animation<double> _fade;
+  late Animation<double> _bounce;
 
   static const _steps = [
     _Step(
@@ -106,22 +108,29 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
   @override
   void initState() {
     super.initState();
-    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 300));
-    _fade = CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut);
-    _ctrl.forward();
+    _fadeCtrl = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 300));
+    _fade = CurvedAnimation(parent: _fadeCtrl, curve: Curves.easeInOut);
+    _bounceCtrl = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 600));
+    _bounce = Tween<double>(begin: 0, end: 1).animate(
+        CurvedAnimation(parent: _bounceCtrl, curve: Curves.easeInOut));
+    _bounceCtrl.repeat(reverse: true);
+    _fadeCtrl.forward();
   }
 
   @override
   void dispose() {
-    _ctrl.dispose();
+    _fadeCtrl.dispose();
+    _bounceCtrl.dispose();
     super.dispose();
   }
 
   void _next() {
     if (_step < _steps.length - 1) {
-      _ctrl.reverse().then((_) {
+      _fadeCtrl.reverse().then((_) {
         setState(() => _step++);
-        _ctrl.forward();
+        _fadeCtrl.forward();
       });
     } else {
       _finish();
@@ -137,14 +146,13 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
     final step = _steps[_step];
-    final isFirst = _step == 0;
     final isLast = _step == _steps.length - 1;
 
     return FadeTransition(
       opacity: _fade,
       child: Stack(
         children: [
-          // Dark overlay with spotlight
+          // Overlay sombre + spotlight
           CustomPaint(
             size: size,
             painter: _SpotlightPainter(
@@ -153,42 +161,60 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
               radius: 44.0,
             ),
           ),
-          // Absorb taps outside card
+          // Flèche animée vers le bouton
+          if (step.spot != null)
+            AnimatedBuilder(
+              animation: _bounce,
+              builder: (_, __) => CustomPaint(
+                size: size,
+                painter: _ArrowPainter(
+                  spot: step.spot!,
+                  screenSize: size,
+                  bounce: _bounce.value,
+                  color: step.color,
+                  spotRadius: 44.0,
+                ),
+              ),
+            ),
+          // Absorbe les taps pour avancer
           Positioned.fill(
             child: GestureDetector(
               onTap: _next,
               behavior: HitTestBehavior.translucent,
             ),
           ),
-          // Card
+          // Carte d'explication
           Positioned(
             left: 20,
             right: 20,
-            bottom: MediaQuery.of(context).padding.bottom + (isFirst ? 80 : 60),
+            bottom: MediaQuery.of(context).padding.bottom + 60,
             child: GestureDetector(
-              onTap: () {}, // absorb taps on card itself
-              child: _buildCard(step, isFirst, isLast, size),
+              onTap: () {},
+              child: _buildCard(step, isLast),
             ),
           ),
-          // Step dots
+          // Points de progression
           Positioned(
             bottom: MediaQuery.of(context).padding.bottom + 24,
             left: 0,
             right: 0,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(_steps.length, (i) => AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                width: i == _step ? 20 : 7,
-                height: 7,
-                margin: const EdgeInsets.symmetric(horizontal: 3),
-                decoration: BoxDecoration(
-                  color: i == _step
-                      ? step.color
-                      : Colors.white.withOpacity(0.3),
-                  borderRadius: BorderRadius.circular(4),
+              children: List.generate(
+                _steps.length,
+                (i) => AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  width: i == _step ? 20 : 7,
+                  height: 7,
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  decoration: BoxDecoration(
+                    color: i == _step
+                        ? step.color
+                        : Colors.white.withOpacity(0.3),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
                 ),
-              )),
+              ),
             ),
           ),
         ],
@@ -196,7 +222,7 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
     );
   }
 
-  Widget _buildCard(_Step step, bool isFirst, bool isLast, Size size) {
+  Widget _buildCard(_Step step, bool isLast) {
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
       decoration: BoxDecoration(
@@ -278,7 +304,8 @@ class _CoachMarkOverlayState extends State<CoachMarkOverlay>
               GestureDetector(
                 onTap: _next,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 11),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 24, vertical: 11),
                   decoration: BoxDecoration(
                     color: step.color,
                     borderRadius: BorderRadius.circular(12),
@@ -306,7 +333,7 @@ class _Step {
   final Color color;
   final String title;
   final String desc;
-  final Alignment? spot; // null = no spotlight (welcome)
+  final Alignment? spot;
 
   const _Step({
     required this.icon,
@@ -317,16 +344,17 @@ class _Step {
   });
 }
 
+// ── Peintre : overlay sombre + trou spotlight ────────────────────────────────
+
 class _SpotlightPainter extends CustomPainter {
   final Alignment? spot;
   final Size screenSize;
   final double radius;
 
-  const _SpotlightPainter({
-    required this.spot,
-    required this.screenSize,
-    required this.radius,
-  });
+  const _SpotlightPainter(
+      {required this.spot,
+      required this.screenSize,
+      required this.radius});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -337,50 +365,154 @@ class _SpotlightPainter extends CustomPainter {
       return;
     }
 
-    // Convert Alignment to pixel position
     final cx = (spot!.x * 0.5 + 0.5) * size.width;
     final cy = (spot!.y * 0.5 + 0.5) * size.height;
     final center = Offset(cx, cy);
 
-    // Draw overlay with hole via save-layer approach
     canvas.saveLayer(Offset.zero & size, Paint());
     canvas.drawRect(Offset.zero & size, bg);
 
-    // Cut spotlight hole
-    final holePaint = Paint()
-      ..color = Colors.transparent
-      ..blendMode = BlendMode.clear;
-
-    // Soft edge: larger clear circle for glow
+    // Trou net
     canvas.drawCircle(
       center,
-      radius + 18,
+      radius,
       Paint()
-        ..color = Colors.black.withOpacity(0.0)
+        ..color = Colors.transparent
         ..blendMode = BlendMode.clear,
     );
 
-    // Core clear hole
-    canvas.drawCircle(center, radius, holePaint);
-
     canvas.restore();
 
-    // Glowing ring around spotlight
-    final ringPaint = Paint()
-      ..color = Colors.white.withOpacity(0.25)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2;
-    canvas.drawCircle(center, radius + 4, ringPaint);
-
-    // Pulsing outer ring
-    final outerRingPaint = Paint()
-      ..color = Colors.white.withOpacity(0.1)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
-    canvas.drawCircle(center, radius + 14, outerRingPaint);
+    // Anneau lumineux
+    canvas.drawCircle(
+      center,
+      radius + 4,
+      Paint()
+        ..color = Colors.white.withOpacity(0.25)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+    canvas.drawCircle(
+      center,
+      radius + 14,
+      Paint()
+        ..color = Colors.white.withOpacity(0.1)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1,
+    );
   }
 
   @override
   bool shouldRepaint(_SpotlightPainter old) =>
       old.spot != spot || old.radius != radius;
+}
+
+// ── Peintre : flèche animée de la carte vers le bouton ───────────────────────
+
+class _ArrowPainter extends CustomPainter {
+  final Alignment spot;
+  final Size screenSize;
+  final double bounce; // 0..1
+  final Color color;
+  final double spotRadius;
+
+  const _ArrowPainter({
+    required this.spot,
+    required this.screenSize,
+    required this.bounce,
+    required this.color,
+    required this.spotRadius,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Position du spotlight (cible)
+    final tx = (spot.x * 0.5 + 0.5) * size.width;
+    final ty = (spot.y * 0.5 + 0.5) * size.height;
+
+    // La carte est en bas (~80% de la hauteur) ; on part d'un point
+    // au-dessus de la carte, côté droit
+    final cardBottom = size.height * 0.72;
+    final sx = size.width * 0.72;
+    final sy = cardBottom - 20;
+
+    // Direction vers la cible
+    final dx = tx - sx;
+    final dy = ty - sy;
+    final dist = math.sqrt(dx * dx + dy * dy);
+    if (dist < 1) return;
+    final nx = dx / dist;
+    final ny = dy / dist;
+
+    // Point de départ (bord de la carte) et d'arrivée (bord du spotlight)
+    final startX = sx;
+    final startY = sy;
+    final endX = tx - nx * (spotRadius + 18);
+    final endY = ty - ny * (spotRadius + 18);
+
+    // Offset de rebond : la flèche avance/recule de 10px dans la direction cible
+    final bOffset = bounce * 10.0;
+    final animEndX = endX + nx * bOffset;
+    final animEndY = endY + ny * bOffset;
+
+    final paint = Paint()
+      ..color = color.withOpacity(0.85)
+      ..strokeWidth = 2.5
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    // Ligne en pointillés (segments)
+    final totalDist =
+        math.sqrt((animEndX - startX) * (animEndX - startX) +
+            (animEndY - startY) * (animEndY - startY));
+    const dashLen = 10.0;
+    const gapLen = 6.0;
+    double drawn = 0;
+    while (drawn < totalDist) {
+      final segEnd = math.min(drawn + dashLen, totalDist);
+      canvas.drawLine(
+        Offset(startX + nx * drawn, startY + ny * drawn),
+        Offset(startX + nx * segEnd, startY + ny * segEnd),
+        paint,
+      );
+      drawn += dashLen + gapLen;
+    }
+
+    // Tête de flèche
+    const arrowSize = 12.0;
+    final angle = math.atan2(ny, nx);
+    final p1 = Offset(
+      animEndX - arrowSize * math.cos(angle - 0.45),
+      animEndY - arrowSize * math.sin(angle - 0.45),
+    );
+    final p2 = Offset(
+      animEndX - arrowSize * math.cos(angle + 0.45),
+      animEndY - arrowSize * math.sin(angle + 0.45),
+    );
+    final arrowPath = Path()
+      ..moveTo(p1.dx, p1.dy)
+      ..lineTo(animEndX, animEndY)
+      ..lineTo(p2.dx, p2.dy);
+
+    canvas.drawPath(
+      arrowPath,
+      Paint()
+        ..color = color.withOpacity(0.85)
+        ..strokeWidth = 2.5
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    // Cercle pulsant à la pointe
+    canvas.drawCircle(
+      Offset(animEndX, animEndY),
+      4 + bounce * 3,
+      Paint()..color = color.withOpacity(0.6 - bounce * 0.3),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_ArrowPainter old) =>
+      old.bounce != bounce || old.spot != spot;
 }
